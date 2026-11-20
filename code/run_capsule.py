@@ -46,7 +46,12 @@ from scipy.stats import linregress, ttest_1samp
 from scipy.signal import butter, welch
 
 import utils.nwb_dict_utils as nwb_utils
-from utils.preprocess import chunk_processing, filtfilt_finite, motion_correct
+from utils.preprocess import (
+    chunk_processing,
+    filtfilt_finite,
+    motion_correct,
+    n_frames_to_cut,
+)
 from utils.qc_stats import (
     BASELINE_WINDOW_S,
     baseline_levels,
@@ -56,8 +61,6 @@ from utils.qc_stats import (
 
 #: Sampling rate `motion_correct` runs its filters at (the pipeline never passes `fs`).
 MOTION_CORRECT_FS = inspect.signature(motion_correct).parameters["fs"].default
-#: Frames `chunk_processing` crops from each fit (the pipeline never passes `n_frame_to_cut`).
-N_FRAME_TO_CUT = inspect.signature(chunk_processing).parameters["n_frame_to_cut"].default
 
 """
 This capsule takes in an NWB file containing raw fiber photometry data
@@ -1341,7 +1344,9 @@ def create_evaluation(method, metrics):
     )
 
 
-def _process1channel(channel, df_fip, fiber_number, pp_name, b_percentile=0.7):
+def _process1channel(
+    channel, df_fip, fiber_number, pp_name, b_percentile=0.7, n_frame_to_cut=100
+):
     """Helper function to process a single channel (must be at module level for pickling)."""
     df_fip_iter = df_fip[
         (df_fip["fiber_number"] == fiber_number) & (df_fip["channel"] == channel)
@@ -1354,6 +1359,7 @@ def _process1channel(channel, df_fip, fiber_number, pp_name, b_percentile=0.7):
         NM_values,
         timestamps - np.nanmin(timestamps),
         method=pp_name,
+        n_frame_to_cut=n_frame_to_cut,
         b_percentile=b_percentile,
         trace_id=f"{channel}_{fiber_number}",
     )
@@ -1379,6 +1385,13 @@ def _process1channel(channel, df_fip, fiber_number, pp_name, b_percentile=0.7):
     return df_fip_iter, df_pp_params_ses
 
 
+def _fiber_n_frame_to_cut(df_fip, fiber_number, channels, crop_start_s):
+    """Frames covering `crop_start_s` for one fiber: the same for all its channels, from the
+    timestamps of the first one."""
+    df = df_fip[(df_fip["fiber_number"] == fiber_number) & (df_fip["channel"] == channels[0])]
+    return n_frames_to_cut(df["time_fip"].to_numpy(dtype=float), crop_start_s)
+
+
 def _process1fiber(
     fiber_number,
     df_fip,
@@ -1388,6 +1401,7 @@ def _process1fiber(
     cutoff_freq_noise,
     serial,
     b_percentile=0.7,
+    crop_start_s=5.0,
 ):
     """Helper function to process a single fiber (must be at module level for pickling).
 
@@ -1428,15 +1442,18 @@ def _process1fiber(
         - weight : dict
             Dictionary mapping channels to IRLS weights for motion correction.
     """
+    n_cut = _fiber_n_frame_to_cut(df_fip, fiber_number, channels, crop_start_s)
     # dF/F - process each channel
     if serial:
         res = [
-            _process1channel(ch, df_fip, fiber_number, pp_name, b_percentile)
+            _process1channel(ch, df_fip, fiber_number, pp_name, b_percentile, n_cut)
             for ch in channels
         ]
     else:
         res = Parallel(n_jobs=len(channels), backend="threading")(
-            delayed(_process1channel)(ch, df_fip, fiber_number, pp_name, b_percentile)
+            delayed(_process1channel)(
+                ch, df_fip, fiber_number, pp_name, b_percentile, n_cut
+            )
             for ch in channels
         )
 
@@ -1455,7 +1472,7 @@ def _process1fiber(
         df_dff_iter,
         cutoff_freq_motion=cutoff_freq_motion,
         cutoff_freq_noise=cutoff_freq_noise,
-        n_frame_to_cut=N_FRAME_TO_CUT,
+        n_frame_to_cut=n_cut,
     )
     # Convert back to a table with columns channel and signal
     df_1fiber["motion_corrected"] = df_mc_iter.melt(
@@ -1553,6 +1570,7 @@ def process_nwb_file(
                     args.cutoff_freq_noise,
                     args.serial,
                     args.b_percentile,
+                    args.crop_start_s,
                 )
                 for fib in fiber_numbers
             ]
@@ -1567,6 +1585,7 @@ def process_nwb_file(
                     args.cutoff_freq_noise,
                     args.serial,
                     args.b_percentile,
+                    args.crop_start_s,
                 )
                 for fib in fiber_numbers
             )
@@ -1630,6 +1649,7 @@ def _plot_both(
     pregocue_starts=None,
     pregocue_ends=None,
     event_label=None,
+    crop_start_s=5.0,
 ):
     """Helper function to plot both dff and motion correction (must be at
     module level for pickling). Returns `plot_pregocue_regression`'s stats
@@ -1641,6 +1661,7 @@ def _plot_both(
         channels,
         method,
         output_dir / "dff-qc",
+        n_frame_to_cut=_fiber_n_frame_to_cut(df_fip_pp, fiber, channels, crop_start_s),
     )
     plot_motion_correction(
         df_fip_pp,
@@ -1782,6 +1803,7 @@ def generate_qc_plots(
             pregocue_starts,
             pregocue_ends,
             event_label,
+            args.crop_start_s,
         )
         for fiber, method in itertools.product(fibers, methods)
     ]
@@ -1878,6 +1900,14 @@ def _b_percentile_type(s: str) -> float | str:
     return val
 
 
+def _crop_start_s_type(s: str) -> float:
+    """argparse type for --crop_start_s: not negative."""
+    val = float(s)
+    if not val >= 0:
+        raise argparse.ArgumentTypeError(f"--crop_start_s must be >= 0 s, got {val:g}")
+    return val
+
+
 def main():
     start_time = dt.now()
     parser = argparse.ArgumentParser()
@@ -1945,6 +1975,15 @@ def main():
         help=(
             "Cutoff frequency of the lowpass Butterworth filter "
             "that's applied to filter out noise, in Hz."
+        ),
+    )
+    parser.add_argument(
+        "--crop_start_s",
+        type=_crop_start_s_type,
+        default=5.0,
+        help=(
+            "Seconds cropped from the start of each fiber before fitting, to leave out the "
+            "start-up transient or an off-level start. Their dF/F is NaN."
         ),
     )
     parser.add_argument(
