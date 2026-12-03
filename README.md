@@ -54,6 +54,7 @@ For quality control (QC), the `dff-qc` subdirectory contains visualizations of t
 
 Within the `dff-qc` subdirectory is also the `quality_control.json` for the [aind-qc-portal](https://github.com/AllenNeuralDynamics/aind-qc-portal), with one status per ROI and method (worst channel wins). The metrics are:
 - **Calibration ratio**: the fit's median negative residual over what Gaussian noise would give; about 1 for a well-placed baseline.
-- **Baseline level**: the mode of the 1 Hz low-passed ΔF/F at the start, middle and end of the session; negative if F<sub>0</sub> is too high.- **Motion correction**: noise inflation of the corrected over the uncorrected trace.
+- **Baseline level**: the mode of the 1 Hz low-passed ΔF/F at the start, middle and end of the session; negative if F<sub>0</sub> is too high.
+- **Motion correction**: noise inflation of the corrected over the uncorrected trace.
 
 Each metric's description in `quality_control.json` gives its pass and fail limits (constants in `run_capsule.py`).
