@@ -1275,17 +1275,23 @@ FIT_PARAMETER_NAMES = {
 }
 
 
-def fit_parameters(df_pp_params):
-    """Fitted baseline parameters as `{method: {fiber: {channel: {name: value}}}}`.
+def fit_parameters(df_pp_params, coeffs, intercepts):
+    """Fitted parameters as `{method: {fiber: {channel: {name: value}}}}`.
 
+    The baseline (F0) parameters of every channel, plus `motion_coefficient`
+    and `motion_intercept` of the Iso regression for the non-Iso channels
+    (`coeffs` and `intercepts`, indexed as `[method][fiber][channel]`).
     Recorded as `output_parameters` of the dF/F process in `processing.json`.
     """
     out = {}
     for _, row in df_pp_params.iterrows():
         method, names = row["preprocess"], FIT_PARAMETER_NAMES[row["preprocess"]]
-        out.setdefault(method, {}).setdefault(str(row["fiber_number"]), {})[row["channel"]] = {
-            name: float(row[i]) for i, name in enumerate(names)
-        }
+        fiber, channel = str(row["fiber_number"]), row["channel"]
+        params = {name: float(row[i]) for i, name in enumerate(names)}
+        if channel in coeffs[method][fiber]:
+            params["motion_coefficient"] = float(coeffs[method][fiber][channel])
+            params["motion_intercept"] = float(intercepts[method][fiber][channel])
+        out.setdefault(method, {}).setdefault(fiber, {})[channel] = params
     return out
 
 
@@ -1581,7 +1587,7 @@ def main():
             process_name = (
                 ProcessName.DF_F_ESTIMATION
             )  # append DataProcess to processing.json
-            output_parameters = fit_parameters(df_pp_params)
+            output_parameters = fit_parameters(df_pp_params, coeffs, intercepts)
 
         else:
             logging.info("NO Fiber but only Behavior data, preprocessing not needed")

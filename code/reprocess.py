@@ -261,7 +261,7 @@ def process1dataset(source_path, args, start_time, data_description=None):
 
         # Append DataProcess to processing.json
         process_name = ProcessName.DF_F_ESTIMATION
-        output_parameters = fit_parameters(df_pp_params)
+        output_parameters = fit_parameters(df_pp_params, coeffs, intercepts)
 
     else:
         logging.info(
