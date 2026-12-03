@@ -40,7 +40,7 @@ The primary output is the updated NWB file, `fiber.nwb.zarr` in the output direc
 - **Baseline-corrected traces (ΔF/F)**: Stored as `[Channel]_[ROI]_dff-[method]` (e.g., `G_1_dff-poly`). 
 - **Fully preprocessed traces (ΔF/F with motion correction)**: Stored as `[Channel]_[ROI]_dff-[method]_mc-[method]` (e.g., `G_1_dff-poly_mc-iso-IRLS`). 
 
-Besides the NWB file, the output directory contains `processing.json` and `dff_timing.csv`. The capsule does not write a `data_description.json`.
+Besides the NWB file, the output directory contains `processing.json` and `dff_timing.csv`. The `output_parameters` of the ΔF/F process in `processing.json` hold the fitted F<sub>0</sub> parameters, as `{method: {fiber: {channel: {name: value}}}}`. The capsule does not write a `data_description.json`.
 
 For quality control (QC), the `dff-qc` subdirectory contains visualizations of the processing steps for each fiber and ΔF/F method.   
 - The ΔF/F figures (e.g., `ROI0_dff-bright-v2.png`) display raw traces with fitted baseline (F<sub>0</sub>) and ΔF/F traces of all channels.   
@@ -54,7 +54,6 @@ For quality control (QC), the `dff-qc` subdirectory contains visualizations of t
 
 Within the `dff-qc` subdirectory is also the `quality_control.json` for the [aind-qc-portal](https://github.com/AllenNeuralDynamics/aind-qc-portal), with one status per ROI and method (worst channel wins). The metrics are:
 - **Calibration ratio**: the fit's median negative residual over what Gaussian noise would give; about 1 for a well-placed baseline.
-- **Baseline level**: the mode of the 1 Hz low-passed ΔF/F at the start, middle and end of the session; negative if F<sub>0</sub> is too high.
-- **Motion correction**: noise inflation of the corrected over the uncorrected trace.
+- **Baseline level**: the mode of the 1 Hz low-passed ΔF/F at the start, middle and end of the session; negative if F<sub>0</sub> is too high.- **Motion correction**: noise inflation of the corrected over the uncorrected trace.
 
 Each metric's description in `quality_control.json` gives its pass and fail limits (constants in `run_capsule.py`).
