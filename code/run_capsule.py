@@ -371,6 +371,13 @@ def plot_dff(
         ).get_frame().set_linewidth(0.0)
         ax[dff_idx].set_ylabel(r"$\Delta$F/F [%]", y=1 if show_insets else 0.5)
 
+        # Mark the cropped start (not used for the fits)
+        t_crop = t[min(n_frame_to_cut, len(t) - 1)]
+        if n_frame_to_cut > 0 and np.isfinite(t_crop):
+            for a in (ax[raw_idx], ax[dff_idx]):
+                a.axvspan(t[0], t_crop, color="0.88", zorder=-3, lw=0)
+                a.axvline(t_crop, color="0.4", lw=0.8, zorder=-2)
+
         # Share x-axis between raw and dF/F
         if show_insets:
             ax[dff_idx].sharex(ax[raw_idx])

@@ -46,7 +46,7 @@ The primary output is the updated NWB file, `fiber.nwb.zarr` in the output direc
 Besides the NWB file, the output directory contains `processing.json` and `dff_timing.csv`. The capsule does not write a `data_description.json`.
 
 For quality control (QC), the `dff-qc` subdirectory contains visualizations of the processing steps for each fiber and ΔF/F method.   
-- The ΔF/F figures (e.g., `ROI0_dff-bright-v2.png`) display raw traces with fitted baseline (F<sub>0</sub>) and ΔF/F traces of all channels.   
+- The ΔF/F figures (e.g., `ROI0_dff-bright-v2.png`) display raw traces with fitted baseline (F<sub>0</sub>) and ΔF/F traces of all channels. The grey band marks the cropped start (`--crop_start_s`), which is not used for the fits.   
 - The motion-correction figures (e.g., `ROI0_dff-bright-v2_mc-iso-IRLS.png`) display, for each non-isosbestic channel:
   * On the left:
     - The ΔF/F trace of the regressed and low-pass filtered isosbestic ΔF/F traces (the estimated motion component)
