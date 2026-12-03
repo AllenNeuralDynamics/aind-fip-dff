@@ -779,6 +779,14 @@ def _auto_status_history(status):
     ]
 
 
+def _rounded(values, decimals):
+    """`values` as a list rounded for the stored QC table (NaN stays NaN).
+
+    Applied after the status is decided, so the limits see full precision.
+    """
+    return np.round(np.asarray(values, dtype=float), decimals).tolist()
+
+
 def create_calibration_metric(fiber, method, ratio_by_channel):
     """Create the calibration-ratio QC metric from `{channel: ratio}`.
 
@@ -808,7 +816,10 @@ def create_calibration_metric(fiber, method, ratio_by_channel):
         name=f"Calibration ratio of ROI {fiber} using method '{method}'",
         reference=f"dff-qc/ROI{fiber}_dff-{method}.png",
         status_history=_auto_status_history(status),
-        value={"index": list(ratio_by_channel), "ratio": list(ratio_by_channel.values())},
+        value={
+            "index": list(ratio_by_channel),
+            "ratio": _rounded(list(ratio_by_channel.values()), 4),
+        },
         description=(
             "Per-channel calibration ratio (dF/F stage only, noise from the "
             "MAD estimate). Expected near 1. Pending if NaN; else fails if ratio outside "
@@ -846,16 +857,13 @@ def create_baseline_level_metric(fiber, method, stats_by_channel):
         ]
     ).reshape(len(channels), len(keys))
     worst = np.abs(levels).max(axis=1)
-    value = {"index": channels}
-    value.update({f"{k}_pct": levels[:, i].tolist() for i, k in enumerate(keys)})
-    value["worst_pct"] = worst.tolist()
-    value["frac_baseline"] = [
+    frac_baseline = [
         stats_by_channel[ch]["frac_baseline"] if stats_by_channel[ch] else np.nan
         for ch in channels
     ]
 
     channel_statuses = []
-    for w, frac in zip(worst, value["frac_baseline"]):
+    for w, frac in zip(worst, frac_baseline):
         if not np.isfinite(w) or frac < BASELINE_LEVEL_MIN_FRACTION:
             channel_statuses.append(Status.PENDING)
         elif w > BASELINE_LEVEL_FAIL_PCT:
@@ -864,6 +872,11 @@ def create_baseline_level_metric(fiber, method, stats_by_channel):
             channel_statuses.append(Status.PASS)
         else:
             channel_statuses.append(Status.PENDING)
+
+    value = {"index": channels}
+    value.update({f"{k}_pct": _rounded(levels[:, i], 3) for i, k in enumerate(keys)})
+    value["worst_pct"] = _rounded(worst, 3)
+    value["frac_baseline"] = _rounded(frac_baseline, 3)
 
     return QCMetric(
         name=f"Baseline level at start, middle and end of ROI {fiber} using method '{method}'",
@@ -898,13 +911,10 @@ def create_motion_noise_metric(fiber, method, stats_by_channel):
     Covers the non-Iso channels. Per-channel status as in the metric description.
     """
     channels = list(stats_by_channel)
-    value = {
-        "index": channels,
-        "coefficient": [stats_by_channel[ch][0] for ch in channels],
-        "noise_inflation": [stats_by_channel[ch][1] for ch in channels],
-    }
+    coefficient = [stats_by_channel[ch][0] for ch in channels]
+    noise_infl = [stats_by_channel[ch][1] for ch in channels]
     channel_statuses = []
-    for infl in value["noise_inflation"]:
+    for infl in noise_infl:
         if not np.isfinite(infl):
             channel_statuses.append(Status.PENDING)
         elif infl > NOISE_INFLATION_FAIL:
@@ -913,6 +923,12 @@ def create_motion_noise_metric(fiber, method, stats_by_channel):
             channel_statuses.append(Status.PASS)
         else:
             channel_statuses.append(Status.PENDING)
+
+    value = {
+        "index": channels,
+        "coefficient": _rounded(coefficient, 4),
+        "noise_inflation": _rounded(noise_infl, 4),
+    }
 
     return QCMetric(
         name=f"Motion correction of ROI {fiber} using method '{method}'",
