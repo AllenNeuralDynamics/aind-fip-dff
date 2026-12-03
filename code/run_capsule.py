@@ -1279,8 +1279,10 @@ def fit_parameters(df_pp_params, coeffs, intercepts):
     """Fitted parameters as `{method: {fiber: {channel: {name: value}}}}`.
 
     The baseline (F0) parameters of every channel, plus `motion_coefficient`
-    and `motion_intercept` of the Iso regression for the non-Iso channels
-    (`coeffs` and `intercepts`, indexed as `[method][fiber][channel]`).
+    and `motion_intercept` of the regression on Iso (`coeffs` and
+    `intercepts`, indexed as `[method][fiber][channel]`), so that all
+    channels have the same keys. Iso is the regressor: 1 and 0 by
+    construction. A channel too short to fit has NaN, written as null.
     Recorded as `output_parameters` of the dF/F process in `processing.json`.
     """
     out = {}
