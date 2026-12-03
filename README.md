@@ -46,7 +46,7 @@ The primary output is the updated NWB file, which includes the newly processed d
 Besides the NWB file, the output directory contains `processing.json`, `dff_timing.csv` and the derived `data_description.json`. The `outputs` of the ΔF/F process in `processing.json` hold the fitted F<sub>0</sub> parameters and the motion regression's `motion_coefficient` and `motion_intercept` (full precision; 1 and 0 for the isosbestic channel, the regressor, and `null` for a channel too short to fit), as `{method: {fiber: {channel: {name: value}}}}`. If the data-description upgrade fails (e.g. the input metadata has fields the schema does not allow), the run fails and the log names the file.
 
 For quality control (QC), the `dff-qc` subdirectory contains visualizations of the processing steps for each fiber and ΔF/F method.   
-- The ΔF/F figures (e.g., `ROI0_dff-bright-v2.png`) display raw traces with fitted baseline (F<sub>0</sub>) and ΔF/F traces of all channels.   
+- The ΔF/F figures (e.g., `ROI0_dff-bright-v2.png`) display raw traces with fitted baseline (F<sub>0</sub>) and ΔF/F traces of all channels. The grey band marks the cropped start (`--crop_start_s`), which is not used for the fits.   
 - The motion-correction figures (e.g., `ROI0_dff-bright-v2_mc-iso-IRLS.png`) display, for each non-isosbestic channel:
   * On the left:
     - The ΔF/F trace of the regressed and low-pass filtered isosbestic ΔF/F traces (the estimated motion component)
