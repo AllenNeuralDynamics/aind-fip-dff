@@ -677,14 +677,32 @@ def _shift_amplitude_origin(params: np.ndarray, shift: float) -> np.ndarray:
     """Padded `sum_of_exps` parameters for a time origin `shift` seconds earlier.
 
     A term `a * exp(-(t - shift) / tau)` is `a * exp(shift / tau) * exp(-t / tau)`.
-    Unused terms (tau = inf) are unchanged. An amplitude that would overflow
-    (a fast term after a long shift) is clamped to +-1e300, so the baseline
-    still evaluates to a finite value.
+    Unused terms (tau = inf) are unchanged. Where exp(shift / tau) would overflow, the
+    product is formed in log space, so every amplitude a float can hold is kept. One
+    that cannot be held (a fast term after a long shift) is set to the largest float
+    and logged: the stored parameters then no longer reproduce that term's
+    contribution at the start.
     """
     out = np.array(params, dtype=float)
-    with np.errstate(over="ignore", invalid="ignore"):
+    log_max = np.log(np.finfo(float).max)
+    with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
         for i in (1, 3, 5, 7):
-            out[i] = np.clip(out[i] * np.exp(min(shift / out[i + 1], 700.0)), -1e300, 1e300)
+            amp, tau = out[i], out[i + 1]
+            if amp == 0 or not np.isfinite(amp):
+                continue
+            if shift / tau <= 700.0:  # exp() is finite: plain product, exact
+                out[i] = amp * np.exp(shift / tau)
+                continue
+            log_amp = np.log(abs(amp)) + shift / tau
+            if log_amp > log_max:
+                logging.warning(
+                    f"bright-v2 term with tau={tau:.3g} s cannot be stored with its "
+                    f"amplitude for a time origin {shift:.0f} s earlier (exp({shift / tau:.0f}) "
+                    "overflows); using the largest float"
+                )
+                out[i] = np.sign(amp) * np.finfo(float).max
+            else:
+                out[i] = np.sign(amp) * np.exp(log_amp)
     return out
 
 
