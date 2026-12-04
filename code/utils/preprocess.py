@@ -788,14 +788,10 @@ def tc_brightfit_v2(
         Fitted parameters, padded to
         [b_inf, b1, tau1, b2, tau2, b3, tau3, b_bright, tau_bright]
         (unused terms set to amplitude=0, tau=inf). The amplitudes refer to the
-        time reference of `timestamps` (the baseline is `sum_of_exps(params,
-        timestamps)`), not to the first sample.
+        time origin of `timestamps`, not to the first sample.
     """
-    # Fit on the time since the first sample, so that the amplitudes, which
-    # `_init_sum_of_exps` initializes and bounds from the trace's start, refer to
-    # the instant the data start at (after a long crop they would otherwise refer
-    # to an earlier instant, where a fast term is exp(crop / tau) times larger).
-    # The amplitudes are reported for the original time reference below.
+    # Fit on the time since the first sample: the amplitude init and bounds come from
+    # the trace's start. The amplitudes are converted back to `timestamps`' origin below.
     finite_t = timestamps[np.isfinite(timestamps)]
     t_origin = float(finite_t[0]) if len(finite_t) else 0.0
     timestamps = timestamps - t_origin
