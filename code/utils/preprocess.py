@@ -677,32 +677,21 @@ def _shift_amplitude_origin(params: np.ndarray, shift: float) -> np.ndarray:
     """Padded `sum_of_exps` parameters for a time origin `shift` seconds earlier.
 
     A term `a * exp(-(t - shift) / tau)` is `a * exp(shift / tau) * exp(-t / tau)`.
-    Unused terms (tau = inf) are unchanged. Where exp(shift / tau) would overflow, the
-    product is formed in log space, so every amplitude a float can hold is kept. One
-    that cannot be held (a fast term after a long shift) is set to the largest float
-    and logged: the stored parameters then no longer reproduce that term's
-    contribution at the start.
+    Unused terms (tau = inf) are unchanged. An amplitude too large for a float (a
+    term at its 1 s lower bound after a crop of more than ~12 min) is set to the
+    largest float and logged; the stored term then no longer matches the fit.
     """
     out = np.array(params, dtype=float)
-    log_max = np.log(np.finfo(float).max)
-    with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+    with np.errstate(over="ignore", invalid="ignore"):
         for i in (1, 3, 5, 7):
-            amp, tau = out[i], out[i + 1]
-            if amp == 0 or not np.isfinite(amp):
-                continue
-            if shift / tau <= 700.0:  # exp() is finite: plain product, exact
-                out[i] = amp * np.exp(shift / tau)
-                continue
-            log_amp = np.log(abs(amp)) + shift / tau
-            if log_amp > log_max:
+            amp = out[i] * np.exp(shift / out[i + 1])
+            if not np.isfinite(amp):
                 logging.warning(
-                    f"bright-v2 term with tau={tau:.3g} s cannot be stored with its "
-                    f"amplitude for a time origin {shift:.0f} s earlier (exp({shift / tau:.0f}) "
-                    "overflows); using the largest float"
+                    f"bright-v2 term with tau={out[i + 1]:.3g} s overflows for a time origin "
+                    f"{shift:.0f} s earlier; storing the largest float"
                 )
-                out[i] = np.sign(amp) * np.finfo(float).max
-            else:
-                out[i] = np.sign(amp) * np.exp(log_amp)
+                amp = np.sign(out[i]) * np.finfo(float).max
+            out[i] = amp
     return out
 
 

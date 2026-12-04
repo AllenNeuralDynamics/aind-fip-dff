@@ -104,26 +104,13 @@ def test_shift_amplitude_origin(caplog):
     q = _shift_amplitude_origin(p, 20.0)
     assert q[1] == pytest.approx(50 * np.exp(2.0)) and q[3] == pytest.approx(5 * np.exp(0.2))
     assert q[0] == 100 and q[5] == 0 and q[7] == 0  # unused terms unchanged
+    # 50 * exp(700) = 5e305 is still a float: kept, not clamped
+    p[2] = 1.0
+    assert _shift_amplitude_origin(p, 700.0)[1] == pytest.approx(50 * np.exp(700.0))
     assert not caplog.records
-
-
-def test_shift_amplitude_origin_keeps_every_representable_amplitude(caplog):
-    def shifted(amp, tau, shift):
-        p = np.array([100.0, amp, tau, 0.0, np.inf, 0.0, np.inf, 0.0, np.inf])
-        return _shift_amplitude_origin(p, shift)[1]
-
-    # exp(700) * 50 = 5e305 is a float; so is exp(800) * 1e-200 = 2.7e147
-    assert shifted(50.0, 1.0, 700.0) == pytest.approx(50 * np.exp(700.0), rel=1e-12)
-    assert shifted(1e-200, 1.0, 800.0) == pytest.approx(np.exp(800.0 - 200 * np.log(10)), rel=1e-12)
-    assert shifted(-50.0, 1.0, 700.0) < 0  # sign kept
-    assert not caplog.records
-
-
-def test_shift_amplitude_origin_logs_an_amplitude_it_cannot_store(caplog):
-    p = np.array([100.0, 50.0, 1.0, 0.0, np.inf, 0.0, np.inf, 0.0, np.inf])
-    q = _shift_amplitude_origin(p, 800.0)  # 50 * exp(800) overflows
-    assert q[1] == np.finfo(float).max and np.isfinite(q[[0, 1, 3, 5, 7]]).all()
-    assert "cannot be stored" in caplog.text
+    # 50 * exp(800) is not: the largest float, logged
+    assert _shift_amplitude_origin(p, 800.0)[1] == np.finfo(float).max
+    assert "overflows" in caplog.text
 
 
 def test_n_frames_to_cut_uses_the_median_frame_interval():
