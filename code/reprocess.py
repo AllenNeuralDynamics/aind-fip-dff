@@ -251,8 +251,8 @@ if __name__ == "__main__":
         help=(
             "Seconds cropped from the start of each fiber before fitting, to leave out the "
             "start-up transient or an off-level start. Their dF/F is NaN. Meant for seconds "
-            "to a few minutes: the bright-v2 amplitude bounds are set from the cropped start, "
-            "so a crop of tens of minutes can limit its fit."
+            "to a few minutes: after a crop of tens of minutes the bright-v2 fit may add a fast "
+            "term that overshoots the first seconds after the crop."
         ),
     )
     parser.add_argument(
