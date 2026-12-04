@@ -42,7 +42,7 @@ The primary output is the updated NWB file, which includes the newly processed d
 - **Baseline-corrected traces (ΔF/F)**: Stored as `[Channel]_[ROI]_dff-[method]` (e.g., `G_1_dff-poly`). 
 - **Fully preprocessed traces (ΔF/F with motion correction)**: Stored as `[Channel]_[ROI]_dff-[method]_mc-[method]` (e.g., `G_1_dff-poly_mc-iso-IRLS`). 
 
-Besides the NWB file, the output directory contains `processing.json`, `dff_timing.csv` and the derived `data_description.json`. If the data-description upgrade fails (e.g. the input metadata has fields the schema does not allow), the run fails and the log names the file.
+Besides the NWB file, the output directory contains `processing.json`, `dff_timing.csv` and the derived `data_description.json`. The `outputs` of the ΔF/F process in `processing.json` hold the fitted F<sub>0</sub> parameters and the motion regression's `motion_coefficient` and `motion_intercept` (full precision; 1 and 0 for the isosbestic channel, the regressor, and `null` for a channel too short to fit), as `{method: {fiber: {channel: {name: value}}}}`. If the data-description upgrade fails (e.g. the input metadata has fields the schema does not allow), the run fails and the log names the file.
 
 For quality control (QC), the `dff-qc` subdirectory contains visualizations of the processing steps for each fiber and ΔF/F method.   
 - The ΔF/F figures (e.g., `ROI0_dff-bright-v2.png`) display raw traces with fitted baseline (F<sub>0</sub>) and ΔF/F traces of all channels.   
