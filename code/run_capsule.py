@@ -95,6 +95,7 @@ def write_output_metadata(
     input_fp: Union[str, Path],
     output_fp: Union[str, Path],
     start_date_time: dt,
+    output_parameters: Union[dict, None] = None,
 ) -> None:
     """Writes output metadata to processing.json
 
@@ -110,6 +111,8 @@ def write_output_metadata(
         Path to the data output.
     start_date_time : dt
         Start date and time of the process.
+    output_parameters : dict, optional
+        Recorded as the process's `output_parameters` (see `fit_parameters`).
     """
     dp = (
         [
@@ -126,6 +129,7 @@ def write_output_metadata(
                     parameters=metadata,
                 ),
                 output_path="fiber.nwb.zarr",
+                output_parameters=output_parameters,
                 pipeline_name=os.getenv("PIPELINE_NAME", "")
             )
         ]
@@ -748,52 +752,20 @@ def _calibration_ratio(signal: np.ndarray, f0: np.ndarray) -> tuple[float, float
     return float(np.median(-deep) / (0.6745 * sigma)), sigma
 
 
-def create_metric(fiber, method, reference, value):
-    """Create the QC metric for the baseline fit.
-
-    Parameters
-    ----------
-    fiber : str
-        The fiber/ROI identifier.
-    method : str
-        The preprocessing method used.
-    reference : str
-        Path to the reference image for this metric.
-    value : dict
-        Metric value.
-
-    Returns
-    -------
-    QCMetric
-        The created quality control metric.
-    """
-    baselines = {
-        "poly": "$$a t^4 + b t^3 + c t^2 + d t + e$$",
-        "exp": "$$a \exp(-b t) + c \exp(-d t)$$",
-        "tri-exp": "$$a \exp(-b t) + c \exp(-d t) + e \exp(-f t) + g$$",
-        "bright": (
-            "$$b_{inf} \cdot (1 + b_{slow}\exp(-t/t_{slow}) + b_{fast}\exp(-t/t_{fast}) + "
-            "b_{rapid}\exp(-t/t_{rapid})) \cdot (1 - b_{bright}\exp(-t/t_{bright}))$$"
-        ),
-        "bright-v2": (
-            "$$b_{inf} + b_1\exp(-t/\\tau_1) + b_2\exp(-t/\\tau_2) + b_3\exp(-t/\\tau_3) + "
-            "b_{bright}\exp(-t/\\tau_{bright})$$"
-        ),
-    }
-    return QCMetric(
-        name=f"Baseline correction of ROI {fiber} using method '{method}'",
-        reference=reference,
-        status_history=[
-            QCStatus(
-                evaluator="Pending review",
-                timestamp=dt.now(),
-                status=Status.PENDING,
-            )
-        ],
-        value=value,
-        description="Baseline $$F_0(t)$$ fit with  " + baselines[method],
-        **_metric_schema_fields(fiber),
-    )
+#: LaTeX of the fitted baseline F0(t) per method, shown in the baseline-level metric's description.
+BASELINE_FORMULAS = {
+    "poly": "$$a t^4 + b t^3 + c t^2 + d t + e$$",
+    "exp": "$$a \exp(-b t) + c \exp(-d t)$$",
+    "tri-exp": "$$a \exp(-b t) + c \exp(-d t) + e \exp(-f t) + g$$",
+    "bright": (
+        "$$b_{inf} \cdot (1 + b_{slow}\exp(-t/t_{slow}) + b_{fast}\exp(-t/t_{fast}) + "
+        "b_{rapid}\exp(-t/t_{rapid})) \cdot (1 - b_{bright}\exp(-t/t_{bright}))$$"
+    ),
+    "bright-v2": (
+        "$$b_{inf} + b_1\exp(-t/\\tau_1) + b_2\exp(-t/\\tau_2) + b_3\exp(-t/\\tau_3) + "
+        "b_{bright}\exp(-t/\\tau_{bright})$$"
+    ),
+}
 
 
 def _metric_schema_fields(fiber):
@@ -837,6 +809,14 @@ def _auto_status_history(status):
     ]
 
 
+def _rounded(values, decimals):
+    """`values` as a list rounded for the stored QC table (NaN stays NaN).
+
+    Applied after the status is decided, so the limits see full precision.
+    """
+    return np.round(np.asarray(values, dtype=float), decimals).tolist()
+
+
 def create_calibration_metric(fiber, method, ratio_by_channel):
     """Create the calibration-ratio QC metric from `{channel: ratio}`.
 
@@ -866,7 +846,10 @@ def create_calibration_metric(fiber, method, ratio_by_channel):
         name=f"Calibration ratio of ROI {fiber} using method '{method}'",
         reference=f"dff-qc/ROI{fiber}_dff-{method}.png",
         status_history=_auto_status_history(status),
-        value={"index": list(ratio_by_channel), "ratio": list(ratio_by_channel.values())},
+        value={
+            "index": list(ratio_by_channel),
+            "ratio": _rounded(list(ratio_by_channel.values()), 4),
+        },
         description=(
             "Per-channel calibration ratio (dF/F stage only, noise from the "
             "MAD estimate). Expected near 1. Pending if NaN; else fails if ratio outside "
@@ -904,16 +887,13 @@ def create_baseline_level_metric(fiber, method, stats_by_channel):
         ]
     ).reshape(len(channels), len(keys))
     worst = np.abs(levels).max(axis=1)
-    value = {"index": channels}
-    value.update({f"{k}_pct": levels[:, i].tolist() for i, k in enumerate(keys)})
-    value["worst_pct"] = worst.tolist()
-    value["frac_baseline"] = [
+    frac_baseline = [
         stats_by_channel[ch]["frac_baseline"] if stats_by_channel[ch] else np.nan
         for ch in channels
     ]
 
     channel_statuses = []
-    for w, frac in zip(worst, value["frac_baseline"]):
+    for w, frac in zip(worst, frac_baseline):
         if not np.isfinite(w) or frac < BASELINE_LEVEL_MIN_FRACTION:
             channel_statuses.append(Status.PENDING)
         elif w > BASELINE_LEVEL_FAIL_PCT:
@@ -922,6 +902,11 @@ def create_baseline_level_metric(fiber, method, stats_by_channel):
             channel_statuses.append(Status.PASS)
         else:
             channel_statuses.append(Status.PENDING)
+
+    value = {"index": channels}
+    value.update({f"{k}_pct": _rounded(levels[:, i], 3) for i, k in enumerate(keys)})
+    value["worst_pct"] = _rounded(worst, 3)
+    value["frac_baseline"] = _rounded(frac_baseline, 3)
 
     return QCMetric(
         name=f"Baseline level at start, middle and end of ROI {fiber} using method '{method}'",
@@ -936,7 +921,9 @@ def create_baseline_level_metric(fiber, method, stats_by_channel):
             f"Pending below {BASELINE_LEVEL_MIN_FRACTION:g} baseline fraction "
             "(transient-dominated) or if too short; else fails if the worst "
             f"|level| > {BASELINE_LEVEL_FAIL_PCT:g}%, passes if < "
-            f"{BASELINE_LEVEL_PASS_PCT:g}%, else Pending. Worst channel status wins."
+            f"{BASELINE_LEVEL_PASS_PCT:g}%, else Pending. Worst channel status wins. "
+            f"F0 is fitted as $${BASELINE_FORMULAS[method].strip('$')}$$ "
+            "(fitted parameters: `output_parameters` in processing.json)."
         ),
         **_metric_schema_fields(fiber),
     )
@@ -954,13 +941,10 @@ def create_motion_noise_metric(fiber, method, stats_by_channel):
     Covers the non-Iso channels. Per-channel status as in the metric description.
     """
     channels = list(stats_by_channel)
-    value = {
-        "index": channels,
-        "coefficient": [stats_by_channel[ch][0] for ch in channels],
-        "noise_inflation": [stats_by_channel[ch][1] for ch in channels],
-    }
+    coefficient = [stats_by_channel[ch][0] for ch in channels]
+    noise_infl = [stats_by_channel[ch][1] for ch in channels]
     channel_statuses = []
-    for infl in value["noise_inflation"]:
+    for infl in noise_infl:
         if not np.isfinite(infl):
             channel_statuses.append(Status.PENDING)
         elif infl > NOISE_INFLATION_FAIL:
@@ -969,6 +953,12 @@ def create_motion_noise_metric(fiber, method, stats_by_channel):
             channel_statuses.append(Status.PASS)
         else:
             channel_statuses.append(Status.PENDING)
+
+    value = {
+        "index": channels,
+        "coefficient": _rounded(coefficient, 4),
+        "noise_inflation": _rounded(noise_infl, 4),
+    }
 
     return QCMetric(
         name=f"Motion correction of ROI {fiber} using method '{method}'",
@@ -1306,50 +1296,60 @@ def _plot_both(
     )
 
 
-def _params_as_dict(fiber, method, df_pp_params):
-    """Helper function to convert parameters to dict (must be at module level for pickling)."""
-    n_params = {"poly": 5, "exp": 4, "tri-exp": 7, "bright": 9, "bright-v2": 9}
-    df = df_pp_params[
-        (df_pp_params["fiber_number"] == str(fiber))
-        & (df_pp_params["preprocess"] == method)
-    ][["channel"] + list(range(n_params[method]))]
-    param_names = {
-        "poly": [*"abcde"],
-        "exp": [*"abcd"],
-        "tri-exp": [*"abcdefg"],
-        "bright": [
-            "b_inf",
-            "b_slow",
-            "b_fast",
-            "b_rapid",
-            "b_bright",
-            "t_slow",
-            "t_fast",
-            "t_rapid",
-            "t_bright",
-        ],
-        "bright-v2": [
-            "b_inf",
-            "b1",
-            "tau1",
-            "b2",
-            "tau2",
-            "b3",
-            "tau3",
-            "b_bright",
-            "tau_bright",
-        ],
-    }
-    # "index" (not "channel") so the QC portal uses channel names as the
-    # DataFrame's row index instead of a redundant data column -- same
-    # convention the other per-channel metrics use.
-    df.columns = ["index"] + param_names[method]
-    return df.to_dict("list")
+#: Names of the fitted baseline parameters per method, in the order of `df_pp_params`' columns.
+FIT_PARAMETER_NAMES = {
+    "poly": [*"abcde"],
+    "exp": [*"abcd"],
+    "tri-exp": [*"abcdefg"],
+    "bright": [
+        "b_inf",
+        "b_slow",
+        "b_fast",
+        "b_rapid",
+        "b_bright",
+        "t_slow",
+        "t_fast",
+        "t_rapid",
+        "t_bright",
+    ],
+    "bright-v2": [
+        "b_inf",
+        "b1",
+        "tau1",
+        "b2",
+        "tau2",
+        "b3",
+        "tau3",
+        "b_bright",
+        "tau_bright",
+    ],
+}
+
+
+def fit_parameters(df_pp_params, coeffs, intercepts):
+    """Fitted parameters as `{method: {fiber: {channel: {name: value}}}}`.
+
+    The baseline (F0) parameters of every channel, plus `motion_coefficient`
+    and `motion_intercept` of the regression on Iso (`coeffs` and
+    `intercepts`, indexed as `[method][fiber][channel]`), so that all
+    channels have the same keys. Iso is the regressor: 1 and 0 by
+    construction. A channel too short to fit has NaN, written as null.
+    Recorded as `output_parameters` of the dF/F process in `processing.json`.
+    """
+    out = {}
+    for _, row in df_pp_params.iterrows():
+        method, names = row["preprocess"], FIT_PARAMETER_NAMES[row["preprocess"]]
+        fiber, channel = str(row["fiber_number"]), row["channel"]
+        params = {name: float(row[i]) for i, name in enumerate(names)}
+        if channel in coeffs[method][fiber]:
+            params["motion_coefficient"] = float(coeffs[method][fiber][channel])
+            params["motion_intercept"] = float(intercepts[method][fiber][channel])
+        out.setdefault(method, {}).setdefault(fiber, {})[channel] = params
+    return out
 
 
 def generate_qc_plots(
     df_fip_pp: pd.DataFrame,
-    df_pp_params: pd.DataFrame,
     coeffs: dict,
     intercepts: dict,
     weights: dict,
@@ -1363,8 +1363,6 @@ def generate_qc_plots(
     ----------
     df_fip_pp : pd.DataFrame
         Preprocessed fiber photometry dataframe.
-    df_pp_params : pd.DataFrame
-        Dataframe with fitting parameters.
     coeffs : dict
         Regression coefficients by method.
     intercepts : dict
@@ -1417,15 +1415,6 @@ def generate_qc_plots(
     metrics = []
     for method in methods:
         for fiber in fibers:
-            metrics.append(
-                create_metric(
-                    fiber,
-                    method,
-                    f"dff-qc/ROI{fiber}_dff-{method}.png",
-                    _params_as_dict(fiber, method, df_pp_params),
-                )
-            )
-
             ratio_by_channel, level_by_channel, noise_by_channel = {}, {}, {}
             for ch in channels:
                 df = df_fip_pp[
@@ -1662,7 +1651,6 @@ def main():
             if not args.no_qc:
                 generate_qc_plots(
                     df_fip_pp,
-                    df_pp_params,
                     coeffs,
                     intercepts,
                     weights,
@@ -1674,6 +1662,7 @@ def main():
             process_name = (
                 ProcessName.DF_F_ESTIMATION
             )  # append DataProcess to processing.json
+            output_parameters = fit_parameters(df_pp_params, coeffs, intercepts)
 
         else:
             logging.info("NO Fiber but only Behavior data, preprocessing not needed")
@@ -1685,6 +1674,7 @@ def main():
                 "FIP data files are missing. This may be a behavior session."
             )
             process_name = None  # update processing.json w/o appending DataProcess
+            output_parameters = None
 
         write_output_metadata(
             metadata=vars(args),
@@ -1692,6 +1682,7 @@ def main():
             input_fp=source_path,
             output_fp=output_dir,
             start_date_time=start_time,
+            output_parameters=output_parameters,
         )
 
     logging.info("Capsule stage completed", extra={"event_type": "stage_complete"})

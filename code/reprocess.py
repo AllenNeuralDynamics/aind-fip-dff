@@ -23,6 +23,7 @@ from aind_data_schema.utils.inheritance import (
 from joblib import Parallel, delayed
 
 from run_capsule import (
+    fit_parameters,
     generate_qc_plots,
     process_nwb_file,
     write_fit_timing,
@@ -250,7 +251,6 @@ def process1dataset(source_path, args, start_time, data_description=None):
         if not args.no_qc:
             new_qc = generate_qc_plots(
                 df_fip_pp,
-                df_pp_params,
                 coeffs,
                 intercepts,
                 weights,
@@ -262,12 +262,14 @@ def process1dataset(source_path, args, start_time, data_description=None):
 
         # Append DataProcess to processing.json
         process_name = ProcessName.DF_F_ESTIMATION
+        output_parameters = fit_parameters(df_pp_params, coeffs, intercepts)
 
     else:
         logging.info(
             "No fiber photometry data found, only behavior data. Preprocessing not needed."
         )
         process_name = None  # Update processing.json without appending DataProcess
+        output_parameters = None
 
     write_output_metadata(
         metadata=vars(args),
@@ -275,6 +277,7 @@ def process1dataset(source_path, args, start_time, data_description=None):
         input_fp=source_path,
         output_fp=destination_path,
         start_date_time=start_time,
+        output_parameters=output_parameters,
     )
     append_processing(destination_path, fiber_path / "processing.json")
 
