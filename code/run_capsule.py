@@ -1692,7 +1692,7 @@ def fit_parameters(df_pp_params, coeffs, intercepts):
 
     The baseline (F0) parameters of every channel, plus `motion_coefficient`
     and `motion_intercept` of the regression on Iso (`coeffs` and
-    `intercepts`, indexed as `[method][fiber index][channel]`), so that all
+    `intercepts`, indexed as `[method][fiber][channel]`), so that all
     channels have the same keys. Iso is the regressor: 1 and 0 by
     construction. A channel too short to fit has NaN, written as null.
     Recorded as `outputs` of the dF/F process in `processing.json`.
@@ -1702,9 +1702,9 @@ def fit_parameters(df_pp_params, coeffs, intercepts):
         method, names = row["preprocess"], FIT_PARAMETER_NAMES[row["preprocess"]]
         fiber, channel = str(row["fiber_number"]), row["channel"]
         params = {name: float(row[i]) for i, name in enumerate(names)}
-        if channel in coeffs[method][int(fiber)]:
-            params["motion_coefficient"] = float(coeffs[method][int(fiber)][channel])
-            params["motion_intercept"] = float(intercepts[method][int(fiber)][channel])
+        if channel in coeffs[method][fiber]:
+            params["motion_coefficient"] = float(coeffs[method][fiber][channel])
+            params["motion_intercept"] = float(intercepts[method][fiber][channel])
         out.setdefault(method, {}).setdefault(fiber, {})[channel] = params
     return out
 
