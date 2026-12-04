@@ -673,6 +673,21 @@ def _pad_sum_of_exps_params(
     return out
 
 
+def _shift_amplitude_origin(params: np.ndarray, shift: float) -> np.ndarray:
+    """Padded `sum_of_exps` parameters for a time origin `shift` seconds earlier.
+
+    A term `a * exp(-(t - shift) / tau)` is `a * exp(shift / tau) * exp(-t / tau)`.
+    Unused terms (tau = inf) are unchanged. An amplitude that would overflow
+    (a fast term after a long shift) is clamped to +-1e300, so the baseline
+    still evaluates to a finite value.
+    """
+    out = np.array(params, dtype=float)
+    with np.errstate(over="ignore", invalid="ignore"):
+        for i in (1, 3, 5, 7):
+            out[i] = np.clip(out[i] * np.exp(min(shift / out[i + 1], 700.0)), -1e300, 1e300)
+    return out
+
+
 #: Default M-estimator for `tc_brightfit_v2`'s dF/F fit. Kept as a distinct
 #: name (not just "M") from `motion_correct`'s M_MOTION_CORRECTION default,
 #: since the two tune unrelated fits and are easy to conflate.
@@ -765,8 +780,19 @@ def tc_brightfit_v2(
     params : np.ndarray
         Fitted parameters, padded to
         [b_inf, b1, tau1, b2, tau2, b3, tau3, b_bright, tau_bright]
-        (unused terms set to amplitude=0, tau=inf).
+        (unused terms set to amplitude=0, tau=inf). The amplitudes refer to the
+        time reference of `timestamps` (the baseline is `sum_of_exps(params,
+        timestamps)`), not to the first sample.
     """
+    # Fit on the time since the first sample, so that the amplitudes, which
+    # `_init_sum_of_exps` initializes and bounds from the trace's start, refer to
+    # the instant the data start at (after a long crop they would otherwise refer
+    # to an earlier instant, where a fast term is exp(crop / tau) times larger).
+    # The amplitudes are reported for the original time reference below.
+    finite_t = timestamps[np.isfinite(timestamps)]
+    t_origin = float(finite_t[0]) if len(finite_t) else 0.0
+    timestamps = timestamps - t_origin
+
     if fixed_sigma == "auto":
         sigma_est = float(noise_std(trace, method=noise_method))
         fixed_sigma = sigma_est if np.isfinite(sigma_est) and sigma_est > 0 else None
@@ -853,7 +879,9 @@ def tc_brightfit_v2(
 
     logging.info(f"Fit of original trace with model selection: {model_str}")
 
-    return f0, _pad_sum_of_exps_params(params_ds, n_exp_won, include_bright)
+    return f0, _shift_amplitude_origin(
+        _pad_sum_of_exps_params(params_ds, n_exp_won, include_bright), t_origin
+    )
 
 
 def _put_valid(x: np.ndarray, valid: np.ndarray) -> np.ndarray:

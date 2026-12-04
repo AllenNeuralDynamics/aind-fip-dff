@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from utils.preprocess import (  # noqa: E402
     _evaluate_baseline,
     _half_sample_mode,
+    _shift_amplitude_origin,
     chunk_processing,
     motion_correct,
     n_frames_to_cut,
@@ -74,6 +75,36 @@ def test_evaluate_baseline_reproduces_the_fit(method):
     _, params, fit = chunk_processing(tc, t, method=method, n_frame_to_cut=0)
     coefs = np.array(list(params.values()), dtype=float)
     np.testing.assert_allclose(_evaluate_baseline(method, coefs, t), fit, rtol=1e-12)
+
+
+@pytest.mark.parametrize("crop_s", [5, 230])
+def test_bright_v2_params_reproduce_the_fit_after_a_long_crop(crop_s):
+    """The fit is done on the time since the first sample; the stored amplitudes
+    refer to the timestamps' own origin and still evaluate to the fitted baseline,
+    which does not depend on that origin."""
+    fs, n = 20.0, 36000
+    t = np.arange(n) / fs
+    rng = np.random.default_rng(1)
+    truth = 300 + 800 * np.exp(-t / 600) + 3000 * np.exp(-t / 60)
+    y = truth + rng.normal(0, 4, n)
+    k = int(crop_s * fs)
+    _, params, fit = chunk_processing(y, t, method="bright-v2", n_frame_to_cut=k)
+    coefs = np.array(list(params.values()), dtype=float)
+    np.testing.assert_allclose(
+        _evaluate_baseline("bright-v2", coefs, t)[k:], fit[k:], rtol=1e-9
+    )
+    _, params2, fit2 = chunk_processing(y, t + 1234.5, method="bright-v2", n_frame_to_cut=k)
+    np.testing.assert_allclose(fit2[k:], fit[k:], rtol=1e-6)
+    assert params2[0] == pytest.approx(params[0], rel=1e-6)  # b_inf
+
+
+def test_shift_amplitude_origin():
+    p = np.array([100.0, 50.0, 10.0, 5.0, 100.0, 0.0, np.inf, 0.0, np.inf])
+    np.testing.assert_array_equal(_shift_amplitude_origin(p, 0.0), p)
+    q = _shift_amplitude_origin(p, 20.0)
+    assert q[1] == pytest.approx(50 * np.exp(2.0)) and q[3] == pytest.approx(5 * np.exp(0.2))
+    assert q[0] == 100 and q[5] == 0 and q[7] == 0  # unused terms unchanged
+    assert np.isfinite(_shift_amplitude_origin(p, 1e6)[[0, 1, 3, 5, 7]]).all()  # overflow is clamped
 
 
 def test_n_frames_to_cut_uses_the_median_frame_interval():

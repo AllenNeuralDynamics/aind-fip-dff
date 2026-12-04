@@ -395,8 +395,12 @@ def plot_dff(
         # Plot raw signal (always first row of each channel)
         ax[raw_idx].plot(t, df.signal, label=f"raw {ch}", c=color)
         ax[raw_idx].plot(t, df.F0, label=r"fitted F$_0$", c="#F0E442")
-        mi, ma = df.signal[n_frame_to_cut:].min(), df.signal[n_frame_to_cut:].max()
-        ax[raw_idx].set_ylim(mi - 0.06 * (ma - mi), ma + 0.14 * (ma - mi))
+        # A channel can have NaN samples (or none finite after the crop): keep the
+        # automatic limits then instead of failing on NaN axis limits.
+        signal_fit = df.signal.values[n_frame_to_cut:]
+        if np.isfinite(signal_fit).any():
+            mi, ma = np.nanmin(signal_fit), np.nanmax(signal_fit)
+            ax[raw_idx].set_ylim(mi - 0.06 * (ma - mi), ma + 0.14 * (ma - mi))
         ax[raw_idx].legend(
             loc=(0.805, 0.77), ncol=2, borderpad=0.05
         ).get_frame().set_linewidth(0.0)
