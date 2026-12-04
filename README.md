@@ -31,7 +31,7 @@ Motion correction is carried out in three to four steps:
 - `--b_percentile`: Reference level of "poly", "exp" and "tri-exp" (see Method): a fraction in (0, 1] or `mode`. Default: `0.7`
 - `--cutoff_freq_motion`: Cutoff frequency of the lowpass Butterworth filter that's only applied for estimating the regression coefficient, in Hz. Default: `0.05`
 - `--cutoff_freq_noise`: Cutoff frequency of the lowpass Butterworth filter that's applied to filter out noise, in Hz. If `None` or greater than the Nyquist frequency (`10` for `20`Hz sampling rate) no noise filtering is performed. Default: `3`
-- `--crop_start_s`: Seconds cropped from the start of each fiber before fitting, e.g. for the start-up transient or an off-level start. ΔF/F, F<sub>0</sub> and the motion-corrected traces are NaN there. The number of frames is `round(crop_start_s * fs)` with `fs = 1 / median(diff(timestamps))`, the same for all channels of a fiber. Default: `5` (100 frames at 20 Hz)
+- `--crop_start_s`: Seconds cropped from the start of each fiber before fitting, e.g. for the start-up transient or an off-level start. ΔF/F, F<sub>0</sub> and the motion-corrected traces are NaN there. The number of frames is `round(crop_start_s * fs)` with `fs = 1 / median(diff(timestamps))`, the same for all channels of a fiber. Meant for seconds to a few minutes: the `bright-v2` amplitude bounds are set from the cropped start, so a crop of tens of minutes can limit its fit (on a test asset, 5 of 12 traces hit the bound at 30 min, none at 15 min). Default: `5` (100 frames at 20 Hz)
 - `--serial`: Do not parallelize fibers and channels.
 - `--no_qc`: Skip the QC plots and metrics.
 
