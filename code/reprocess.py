@@ -23,12 +23,14 @@ from aind_data_schema.utils.inheritance import (
 from joblib import Parallel, delayed
 
 from .run_capsule import (
+    fit_parameters,
     generate_qc_plots,
     process_nwb_file,
     write_fit_timing,
     write_output_metadata,
     setup_logging_from_metadata,
     _b_percentile_type,
+    _crop_start_s_type,
     _cutoff_freq_motion_type,
     _cutoff_freq_noise_type,
 )
@@ -249,7 +251,6 @@ def process1dataset(source_path, args, start_time, data_description=None):
         if not args.no_qc:
             new_qc = generate_qc_plots(
                 df_fip_pp,
-                df_pp_params,
                 coeffs,
                 intercepts,
                 weights,
@@ -261,12 +262,14 @@ def process1dataset(source_path, args, start_time, data_description=None):
 
         # Append DataProcess to processing.json
         process_name = ProcessName.DF_F_ESTIMATION
+        output_parameters = fit_parameters(df_pp_params, coeffs, intercepts)
 
     else:
         logging.info(
             "No fiber photometry data found, only behavior data. Preprocessing not needed."
         )
         process_name = None  # Update processing.json without appending DataProcess
+        output_parameters = None
 
     write_output_metadata(
         metadata=vars(args),
@@ -274,6 +277,7 @@ def process1dataset(source_path, args, start_time, data_description=None):
         input_fp=source_path,
         output_fp=destination_path,
         start_date_time=start_time,
+        output_parameters=output_parameters,
     )
     append_processing(destination_path, fiber_path / "processing.json")
 
@@ -362,6 +366,17 @@ if __name__ == "__main__":
         help=(
             "Cutoff frequency of the lowpass Butterworth filter "
             "that's applied to filter out noise, in Hz."
+        ),
+    )
+    parser.add_argument(
+        "--crop_start_s",
+        type=_crop_start_s_type,
+        default=5.0,
+        help=(
+            "Seconds cropped from the start of each fiber before fitting, to leave out the "
+            "start-up transient or an off-level start. Their dF/F is NaN. Meant for seconds "
+            "to a few minutes: after a crop of tens of minutes the bright-v2 fit may add a fast "
+            "term that overshoots the first seconds after the crop."
         ),
     )
     parser.add_argument(

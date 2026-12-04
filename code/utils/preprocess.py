@@ -19,6 +19,24 @@ from statsmodels.robust import scale
 from statsmodels.robust.norms import RobustNorm, TukeyBiweight
 
 
+def n_frames_to_cut(timestamps: np.ndarray, crop_start_s: float) -> int:
+    """Number of frames covering the first `crop_start_s` seconds.
+
+    The frame rate is `1 / median(diff(timestamps))`, which is robust to dropped frames and
+    NaN timestamps. Raises `ValueError` if `crop_start_s` is negative or not finite, or if the
+    crop would remove every frame.
+    """
+    if not (np.isfinite(crop_start_s) and crop_start_s >= 0):
+        raise ValueError(f"crop_start_s must be finite and >= 0, got {crop_start_s}")
+    dt = np.nanmedian(np.diff(timestamps))
+    if not np.isfinite(dt) or dt <= 0:
+        return 0
+    n = int(round(crop_start_s / dt))
+    if len(timestamps) and n >= len(timestamps):
+        raise ValueError(f"cropping {crop_start_s:g} s removes all {len(timestamps)} frames")
+    return n
+
+
 def tc_crop(tc: np.ndarray, n_frame_to_cut: int) -> np.ndarray:
     """Remove the first few seconds of the time course."""
     return tc[n_frame_to_cut:]
@@ -72,8 +90,8 @@ def tc_dFF(tc: np.ndarray, tc_base: np.ndarray, b_percentile: float | str) -> np
 
 
 def tc_filling(tc: np.ndarray, n_frame_to_cut: int) -> np.ndarray:
-    """Fill in the gap left by cropping out the first few timesteps."""
-    return np.append(np.ones([n_frame_to_cut, 1]) * tc[0], tc)
+    """Restore the length of a cropped trace with NaN for the `n_frame_to_cut` cropped frames."""
+    return np.append(np.full(n_frame_to_cut, np.nan), tc)
 
 
 def triple_exp(x, params):
@@ -655,6 +673,28 @@ def _pad_sum_of_exps_params(
     return out
 
 
+def _shift_amplitude_origin(params: np.ndarray, shift: float) -> np.ndarray:
+    """Padded `sum_of_exps` parameters for a time origin `shift` seconds earlier.
+
+    A term `a * exp(-(t - shift) / tau)` is `a * exp(shift / tau) * exp(-t / tau)`.
+    Unused terms (tau = inf) are unchanged. An amplitude too large for a float (a
+    term at its 1 s lower bound after a crop of more than ~12 min) is set to the
+    largest float and logged; the stored term then no longer matches the fit.
+    """
+    out = np.array(params, dtype=float)
+    with np.errstate(over="ignore", invalid="ignore"):
+        for i in (1, 3, 5, 7):
+            amp = out[i] * np.exp(shift / out[i + 1])
+            if not np.isfinite(amp):
+                logging.warning(
+                    f"bright-v2 term with tau={out[i + 1]:.3g} s overflows for a time origin "
+                    f"{shift:.0f} s earlier; storing the largest float"
+                )
+                amp = np.sign(out[i]) * np.finfo(float).max
+            out[i] = amp
+    return out
+
+
 #: Default M-estimator for `tc_brightfit_v2`'s dF/F fit. Kept as a distinct
 #: name (not just "M") from `motion_correct`'s M_MOTION_CORRECTION default,
 #: since the two tune unrelated fits and are easy to conflate.
@@ -747,8 +787,15 @@ def tc_brightfit_v2(
     params : np.ndarray
         Fitted parameters, padded to
         [b_inf, b1, tau1, b2, tau2, b3, tau3, b_bright, tau_bright]
-        (unused terms set to amplitude=0, tau=inf).
+        (unused terms set to amplitude=0, tau=inf). The amplitudes refer to the
+        time origin of `timestamps`, not to the first sample.
     """
+    # Fit on the time since the first sample: the amplitude init and bounds come from
+    # the trace's start. The amplitudes are converted back to `timestamps`' origin below.
+    finite_t = timestamps[np.isfinite(timestamps)]
+    t_origin = float(finite_t[0]) if len(finite_t) else 0.0
+    timestamps = timestamps - t_origin
+
     if fixed_sigma == "auto":
         sigma_est = float(noise_std(trace, method=noise_method))
         fixed_sigma = sigma_est if np.isfinite(sigma_est) and sigma_est > 0 else None
@@ -835,7 +882,9 @@ def tc_brightfit_v2(
 
     logging.info(f"Fit of original trace with model selection: {model_str}")
 
-    return f0, _pad_sum_of_exps_params(params_ds, n_exp_won, include_bright)
+    return f0, _shift_amplitude_origin(
+        _pad_sum_of_exps_params(params_ds, n_exp_won, include_bright), t_origin
+    )
 
 
 def _put_valid(x: np.ndarray, valid: np.ndarray) -> np.ndarray:
@@ -887,8 +936,8 @@ def chunk_processing(
         Method to preprocess the data. Options: poly, exp, tri-exp, bright,
         bright-v2. Default is "poly".
     n_frame_to_cut : int, optional
-        Number of frames to crop from the beginning of the signal.
-        Default is 100.
+        Number of frames to crop from the beginning of the signal. They get
+        NaN dF/F and baseline. Default is 100.
     kernel_size : int, optional
         Size of the kernel for median filtering. Default is 1.
     sampling_rate : float, optional
@@ -909,11 +958,11 @@ def chunk_processing(
     -------
     tuple
         - tc_dFoF : np.ndarray
-            dF/F of fiber photometry signal.
+            dF/F of fiber photometry signal (NaN for the cropped start-up frames).
         - tc_params : dict
             Dictionary with the parameters of the preprocessing.
-        - tc_fit_filled : np.ndarray
-            The fitted baseline, including the filled beginning portion.
+        - tc_fit : np.ndarray
+            The fitted baseline (NaN for the cropped start-up frames).
     """
     tc_cropped = tc_crop(tc, n_frame_to_cut)
     ts = tc_crop(timestamps, n_frame_to_cut)

@@ -11,8 +11,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from utils.preprocess import (  # noqa: E402
     _evaluate_baseline,
     _half_sample_mode,
+    _shift_amplitude_origin,
     chunk_processing,
     motion_correct,
+    n_frames_to_cut,
 )
 
 
@@ -75,6 +77,71 @@ def test_evaluate_baseline_reproduces_the_fit(method):
     np.testing.assert_allclose(_evaluate_baseline(method, coefs, t), fit, rtol=1e-12)
 
 
+@pytest.mark.parametrize("crop_s", [5, 230])
+def test_bright_v2_params_reproduce_the_fit_after_a_long_crop(crop_s):
+    """The fit is done on the time since the first sample; the stored amplitudes
+    refer to the timestamps' own origin and still evaluate to the fitted baseline,
+    which does not depend on that origin."""
+    fs, n = 20.0, 36000
+    t = np.arange(n) / fs
+    rng = np.random.default_rng(1)
+    truth = 300 + 800 * np.exp(-t / 600) + 3000 * np.exp(-t / 60)
+    y = truth + rng.normal(0, 4, n)
+    k = int(crop_s * fs)
+    _, params, fit = chunk_processing(y, t, method="bright-v2", n_frame_to_cut=k)
+    coefs = np.array(list(params.values()), dtype=float)
+    np.testing.assert_allclose(
+        _evaluate_baseline("bright-v2", coefs, t)[k:], fit[k:], rtol=1e-9
+    )
+    _, params2, fit2 = chunk_processing(y, t + 1234.5, method="bright-v2", n_frame_to_cut=k)
+    np.testing.assert_allclose(fit2[k:], fit[k:], rtol=1e-6)
+    assert params2[0] == pytest.approx(params[0], rel=1e-6)  # b_inf
+
+
+def test_shift_amplitude_origin(caplog):
+    p = np.array([100.0, 50.0, 10.0, 5.0, 100.0, 0.0, np.inf, 0.0, np.inf])
+    np.testing.assert_array_equal(_shift_amplitude_origin(p, 0.0), p)
+    q = _shift_amplitude_origin(p, 20.0)
+    assert q[1] == pytest.approx(50 * np.exp(2.0)) and q[3] == pytest.approx(5 * np.exp(0.2))
+    assert q[0] == 100 and q[5] == 0 and q[7] == 0  # unused terms unchanged
+    # 50 * exp(700) = 5e305 is still a float: kept, not clamped
+    p[2] = 1.0
+    assert _shift_amplitude_origin(p, 700.0)[1] == pytest.approx(50 * np.exp(700.0))
+    assert not caplog.records
+    # 50 * exp(800) is not: the largest float, logged
+    assert _shift_amplitude_origin(p, 800.0)[1] == np.finfo(float).max
+    assert "overflows" in caplog.text
+
+
+def test_n_frames_to_cut_uses_the_median_frame_interval():
+    t = np.arange(1000) * 0.05  # 20 Hz
+    assert n_frames_to_cut(t, 5.0) == 100 and n_frames_to_cut(t, 0.0) == 0
+    assert n_frames_to_cut(t * 1.01, 5.0) == 99  # 19.8 Hz
+    t_gaps = np.delete(t, [10, 11, 50, 400])  # dropped frames do not shift the median
+    t_gaps[-5:] = np.nan  # nor do NaN timestamps
+    assert n_frames_to_cut(t_gaps, 20.0) == 400
+    with pytest.raises(ValueError, match="removes all"):  # a crop that leaves no frame
+        n_frames_to_cut(t_gaps, 1e4)
+    for bad in (np.inf, -np.inf, np.nan, -1.0):
+        with pytest.raises(ValueError, match="finite and >= 0"):
+            n_frames_to_cut(t_gaps, bad)
+    assert n_frames_to_cut(np.full(10, np.nan), 5.0) == 0  # no frame rate: nothing to cut
+
+
+@pytest.mark.parametrize("method", ["poly", "exp", "bright-v2"])
+def test_chunk_processing_start_up_crop_is_nan(method):
+    """The cropped start-up frames are NaN in dF/F and baseline; the rest is the fit of the cropped trace."""
+    tc, t = _bleaching_trace()
+    tc[:100] += 400 * np.exp(-np.arange(100) / 20)  # a start-up transient
+    dff, _, fit = chunk_processing(tc, t, method=method)  # crops 100 frames by default
+    assert len(dff) == len(fit) == len(tc)
+    assert np.isnan(dff[:100]).all() and np.isnan(fit[:100]).all()
+    assert np.isfinite(dff[100:]).all() and np.isfinite(fit[100:]).all()
+    dff_ref, _, fit_ref = chunk_processing(tc[100:], t[100:], method=method, n_frame_to_cut=0)
+    np.testing.assert_array_equal(dff[100:], dff_ref)
+    np.testing.assert_array_equal(fit[100:], fit_ref)
+
+
 def test_chunk_processing_without_valid_frames_gives_nans(caplog):
     dff, _, fit = chunk_processing(np.full(500, np.nan), np.arange(500) * 0.05, method="poly")
     assert np.isnan(dff).all() and np.isnan(fit).all()
@@ -102,6 +169,7 @@ def test_motion_correct_ignores_nonfinite_frames():
     dff.loc[2900:3400, "G"] = np.nan  # a longer one, where Iso is finite
     dff.loc[2500, "Iso"] = np.inf  # a frame without Iso
     dff.loc[3500:, "Iso"] = np.nan  # an Iso tail
+    dff.iloc[:100] = np.nan  # a NaN start-up
     mc, _, coef, _, weights = motion_correct(dff)
     no_iso = ~np.isfinite(dff["Iso"])
     for ch in ("G", "R"):
