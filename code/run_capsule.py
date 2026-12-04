@@ -39,16 +39,24 @@ from aind_ophys_utils.signal_utils import noise_std
 from matplotlib.colors import Normalize
 from matplotlib.gridspec import GridSpec
 from mpl_toolkits.axes_grid1.inset_locator import inset_axes, mark_inset
-from scipy.signal import butter, sosfiltfilt, welch
+from scipy.signal import butter, welch
 
 from .utils import nwb_dict_utils as nwb_utils
-from .utils.preprocess import chunk_processing, motion_correct
-from .utils.qc_stats import BASELINE_WINDOW_S, baseline_levels, noise_inflation
+from .utils.preprocess import (
+    chunk_processing,
+    filtfilt_finite,
+    motion_correct,
+    n_frames_to_cut,
+)
+from .utils.qc_stats import (
+    BASELINE_WINDOW_S,
+    baseline_levels,
+    longest_finite_run,
+    noise_inflation,
+)
 
 #: Sampling rate `motion_correct` runs its filters at (the pipeline never passes `fs`).
 MOTION_CORRECT_FS = inspect.signature(motion_correct).parameters["fs"].default
-#: Frames `chunk_processing` crops from each fit (the pipeline never passes `n_frame_to_cut`).
-N_FRAME_TO_CUT = inspect.signature(chunk_processing).parameters["n_frame_to_cut"].default
 
 """
 This capsule takes in an NWB file containing raw fiber photometry data
@@ -87,6 +95,7 @@ def write_output_metadata(
     input_fp: Union[str, Path],
     output_fp: Union[str, Path],
     start_date_time: dt,
+    output_parameters: Union[dict, None] = None,
 ) -> None:
     """Writes output metadata to processing.json
 
@@ -102,6 +111,8 @@ def write_output_metadata(
         Path to the data output.
     start_date_time : dt
         Start date and time of the process.
+    output_parameters : dict, optional
+        Recorded as the process's `output_parameters` (see `fit_parameters`).
     """
     dp = (
         [
@@ -118,6 +129,7 @@ def write_output_metadata(
                     parameters=metadata,
                 ),
                 output_path="fiber.nwb.zarr",
+                output_parameters=output_parameters,
                 pipeline_name=os.getenv("PIPELINE_NAME", "")
             )
         ]
@@ -269,7 +281,7 @@ def plot_dff(
     - If zoom_duration > 0: 3 rows per channel (raw + insets + dF/F)
 
     Inset windows show:
-    - First: Beginning of recording (0 to zoom_duration seconds)
+    - First: The first zoom_duration seconds after the cropped start (`n_frame_to_cut`)
     - Middle: Center portion of recording
     - Last: End of recording (last zoom_duration seconds)
 
@@ -346,8 +358,12 @@ def plot_dff(
         # Plot raw signal (always first row of each channel)
         ax[raw_idx].plot(t, df.signal, label=f"raw {ch}", c=color)
         ax[raw_idx].plot(t, df.F0, label=r"fitted F$_0$", c="#F0E442")
-        mi, ma = df.signal[n_frame_to_cut:].min(), df.signal[n_frame_to_cut:].max()
-        ax[raw_idx].set_ylim(mi - 0.06 * (ma - mi), ma + 0.14 * (ma - mi))
+        # A channel can have NaN samples (or none finite after the crop): keep the
+        # automatic limits then instead of failing on NaN axis limits.
+        signal_fit = df.signal.values[n_frame_to_cut:]
+        if np.isfinite(signal_fit).any():
+            mi, ma = np.nanmin(signal_fit), np.nanmax(signal_fit)
+            ax[raw_idx].set_ylim(mi - 0.06 * (ma - mi), ma + 0.14 * (ma - mi))
         ax[raw_idx].legend(
             loc=(0.805, 0.77), ncol=2, borderpad=0.05
         ).get_frame().set_linewidth(0.0)
@@ -363,6 +379,16 @@ def plot_dff(
         ).get_frame().set_linewidth(0.0)
         ax[dff_idx].set_ylabel(r"$\Delta$F/F [%]", y=1 if show_insets else 0.5)
 
+        # Mark the cropped start (not used for the fits). Timestamps can be NaN:
+        # use the first finite one at or after the crop.
+        t_after = t[min(n_frame_to_cut, len(t) - 1) :]
+        t_after = t_after[np.isfinite(t_after)]
+        t_crop = t_after[0] if len(t_after) else np.nan
+        if n_frame_to_cut > 0 and np.isfinite(t_crop):
+            for a in (ax[raw_idx], ax[dff_idx]):
+                a.axvspan(t[0], t_crop, color="0.88", zorder=-3, lw=0)
+                a.axvline(t_crop, color="0.4", lw=0.8, zorder=3)
+
         # Share x-axis between raw and dF/F
         if show_insets:
             ax[dff_idx].sharex(ax[raw_idx])
@@ -370,8 +396,9 @@ def plot_dff(
         # Add insets if requested
         if show_insets:
             t_total = t[-1] - t[0]
+            t_start = t_crop  # first finite timestamp after the crop
             zoom_windows = [
-                (t[0], t[0] + zoom_duration),
+                (t_start, t_start + zoom_duration),
                 (
                     t[0] + (t_total - zoom_duration) / 2,
                     t[0] + (t_total + zoom_duration) / 2,
@@ -411,7 +438,8 @@ def plot_dff(
                             pass
 
                     inset_ax.set_title(
-                        f"{['First', 'Middle', 'Last'][j]} {zoom_duration:.0f}s",
+                        f"{['First', 'Middle', 'Last'][j]} {zoom_duration:.0f}s"
+                        + (" after crop" if j == 0 and n_frame_to_cut > 0 else ""),
                         fontsize=10,
                         y=0.94,
                     )
@@ -476,9 +504,9 @@ def plot_motion_correction(
     channels: list[str],
     method: str,
     fig_path: Path,
-    coeffs: list[dict],
-    intercepts: list[dict],
-    weights: list[dict],
+    coeffs: dict[str, dict[str, dict]],
+    intercepts: dict[str, dict[str, dict]],
+    weights: dict[str, dict[str, dict]],
     cutoff_freq_motion: float,
     cutoff_freq_noise: float,
     fs: float = 20,
@@ -497,12 +525,12 @@ def plot_motion_correction(
         The name of the preprocessing method used ("poly", "exp", or "bright").
     fig_path : Path
         The path where the generated plot will be saved.
-    coeffs : dict of list of dict
-        The regression coefficients for each method/fiber/channel combination.
-    intercepts : dict of list of dict
-        The regression intercepts for each method/fiber/channel combination.
-    weights : dict of list of dict
-        The regression weights for each method/fiber/channel combination.
+    coeffs : dict of dict of dict
+        The regression coefficients, indexed as coeffs[method][fiber][channel].
+    intercepts : dict of dict of dict
+        The regression intercepts, indexed as intercepts[method][fiber][channel].
+    weights : dict of dict of dict
+        The regression weights, indexed as weights[method][fiber][channel].
     cutoff_freq_motion : float
         Cutoff frequency of the lowpass Butterworth filter that's only
         applied for estimating the regression coefficient, in Hz.
@@ -546,7 +574,11 @@ def plot_motion_correction(
         # np.asarray guards against pandas Series input: scipy>=1.15's welch
         # slices internally with an Ellipsis+tuple index that Series.__getitem__
         # doesn't support (raises KeyError), whereas ndarray input works fine.
-        psd = np.array(welch(np.asarray(data) * 100, nperseg=1024))[:, 1:-1]
+        # one contiguous run: dropping NaN frames inside would shift the frequencies
+        data = longest_finite_run(data)
+        if data.size == 0:
+            return ax
+        psd = np.array(welch(data * 100, nperseg=1024))[:, 1:-1]
         if cut:
             psd = psd[:, psd[0] < min(0.5, 1.25 * cutoff_freq_noise / fs)]
         ax.loglog(psd[0] * fs, psd[1], c=color)
@@ -569,9 +601,9 @@ def plot_motion_correction(
             & (df_fip_pp.preprocess == method)
         ]
         color = colors.get(ch, f"C{c}")
-        coef = coeffs[method][int(fiber)][ch]
-        intercept = intercepts[method][int(fiber)][ch]
-        weight = weights[method][int(fiber)][ch]
+        coef = coeffs[method][str(fiber)][ch]
+        intercept = intercepts[method][str(fiber)][ch]
+        weight = weights[method][str(fiber)][ch]
         # Create subplots in the left and center column (sharing x-axis)
         for i in range(3):
             ax = fig.add_subplot(
@@ -583,7 +615,9 @@ def plot_motion_correction(
             if i < 2:
                 if cut:
                     sos = butter(N=2, Wn=cutoff_freq_noise, fs=fs, output="sos")
-                    noise_filt = lambda x: sosfiltfilt(sos, x)
+                    noise_filt = lambda x: filtfilt_finite(
+                        sos, np.asarray(x, dtype=float)[:, None]
+                    )[:, 0]
                 else:
                     noise_filt = lambda x: x
                 ax.plot(
@@ -718,52 +752,20 @@ def _calibration_ratio(signal: np.ndarray, f0: np.ndarray) -> tuple[float, float
     return float(np.median(-deep) / (0.6745 * sigma)), sigma
 
 
-def create_metric(fiber, method, reference, value):
-    """Create the QC metric for the baseline fit.
-
-    Parameters
-    ----------
-    fiber : str
-        The fiber/ROI identifier.
-    method : str
-        The preprocessing method used.
-    reference : str
-        Path to the reference image for this metric.
-    value : dict
-        Metric value.
-
-    Returns
-    -------
-    QCMetric
-        The created quality control metric.
-    """
-    baselines = {
-        "poly": "$$a t^4 + b t^3 + c t^2 + d t + e$$",
-        "exp": "$$a \exp(-b t) + c \exp(-d t)$$",
-        "tri-exp": "$$a \exp(-b t) + c \exp(-d t) + e \exp(-f t) + g$$",
-        "bright": (
-            "$$b_{inf} \cdot (1 + b_{slow}\exp(-t/t_{slow}) + b_{fast}\exp(-t/t_{fast}) + "
-            "b_{rapid}\exp(-t/t_{rapid})) \cdot (1 - b_{bright}\exp(-t/t_{bright}))$$"
-        ),
-        "bright-v2": (
-            "$$b_{inf} + b_1\exp(-t/\\tau_1) + b_2\exp(-t/\\tau_2) + b_3\exp(-t/\\tau_3) + "
-            "b_{bright}\exp(-t/\\tau_{bright})$$"
-        ),
-    }
-    return QCMetric(
-        name=f"Baseline correction of ROI {fiber} using method '{method}'",
-        reference=reference,
-        status_history=[
-            QCStatus(
-                evaluator="Pending review",
-                timestamp=dt.now(),
-                status=Status.PENDING,
-            )
-        ],
-        value=value,
-        description="Baseline $$F_0(t)$$ fit with  " + baselines[method],
-        **_metric_schema_fields(fiber),
-    )
+#: LaTeX of the fitted baseline F0(t) per method, shown in the baseline-level metric's description.
+BASELINE_FORMULAS = {
+    "poly": "$$a t^4 + b t^3 + c t^2 + d t + e$$",
+    "exp": "$$a \exp(-b t) + c \exp(-d t)$$",
+    "tri-exp": "$$a \exp(-b t) + c \exp(-d t) + e \exp(-f t) + g$$",
+    "bright": (
+        "$$b_{inf} \cdot (1 + b_{slow}\exp(-t/t_{slow}) + b_{fast}\exp(-t/t_{fast}) + "
+        "b_{rapid}\exp(-t/t_{rapid})) \cdot (1 - b_{bright}\exp(-t/t_{bright}))$$"
+    ),
+    "bright-v2": (
+        "$$b_{inf} + b_1\exp(-t/\\tau_1) + b_2\exp(-t/\\tau_2) + b_3\exp(-t/\\tau_3) + "
+        "b_{bright}\exp(-t/\\tau_{bright})$$"
+    ),
+}
 
 
 def _metric_schema_fields(fiber):
@@ -807,6 +809,14 @@ def _auto_status_history(status):
     ]
 
 
+def _rounded(values, decimals):
+    """`values` as a list rounded for the stored QC table (NaN stays NaN).
+
+    Applied after the status is decided, so the limits see full precision.
+    """
+    return np.round(np.asarray(values, dtype=float), decimals).tolist()
+
+
 def create_calibration_metric(fiber, method, ratio_by_channel):
     """Create the calibration-ratio QC metric from `{channel: ratio}`.
 
@@ -836,7 +846,10 @@ def create_calibration_metric(fiber, method, ratio_by_channel):
         name=f"Calibration ratio of ROI {fiber} using method '{method}'",
         reference=f"dff-qc/ROI{fiber}_dff-{method}.png",
         status_history=_auto_status_history(status),
-        value={"index": list(ratio_by_channel), "ratio": list(ratio_by_channel.values())},
+        value={
+            "index": list(ratio_by_channel),
+            "ratio": _rounded(list(ratio_by_channel.values()), 4),
+        },
         description=(
             "Per-channel calibration ratio (dF/F stage only, noise from the "
             "MAD estimate). Expected near 1. Pending if NaN; else fails if ratio outside "
@@ -874,16 +887,13 @@ def create_baseline_level_metric(fiber, method, stats_by_channel):
         ]
     ).reshape(len(channels), len(keys))
     worst = np.abs(levels).max(axis=1)
-    value = {"index": channels}
-    value.update({f"{k}_pct": levels[:, i].tolist() for i, k in enumerate(keys)})
-    value["worst_pct"] = worst.tolist()
-    value["frac_baseline"] = [
+    frac_baseline = [
         stats_by_channel[ch]["frac_baseline"] if stats_by_channel[ch] else np.nan
         for ch in channels
     ]
 
     channel_statuses = []
-    for w, frac in zip(worst, value["frac_baseline"]):
+    for w, frac in zip(worst, frac_baseline):
         if not np.isfinite(w) or frac < BASELINE_LEVEL_MIN_FRACTION:
             channel_statuses.append(Status.PENDING)
         elif w > BASELINE_LEVEL_FAIL_PCT:
@@ -892,6 +902,11 @@ def create_baseline_level_metric(fiber, method, stats_by_channel):
             channel_statuses.append(Status.PASS)
         else:
             channel_statuses.append(Status.PENDING)
+
+    value = {"index": channels}
+    value.update({f"{k}_pct": _rounded(levels[:, i], 3) for i, k in enumerate(keys)})
+    value["worst_pct"] = _rounded(worst, 3)
+    value["frac_baseline"] = _rounded(frac_baseline, 3)
 
     return QCMetric(
         name=f"Baseline level at start, middle and end of ROI {fiber} using method '{method}'",
@@ -906,7 +921,9 @@ def create_baseline_level_metric(fiber, method, stats_by_channel):
             f"Pending below {BASELINE_LEVEL_MIN_FRACTION:g} baseline fraction "
             "(transient-dominated) or if too short; else fails if the worst "
             f"|level| > {BASELINE_LEVEL_FAIL_PCT:g}%, passes if < "
-            f"{BASELINE_LEVEL_PASS_PCT:g}%, else Pending. Worst channel status wins."
+            f"{BASELINE_LEVEL_PASS_PCT:g}%, else Pending. Worst channel status wins. "
+            f"F0 is fitted as $${BASELINE_FORMULAS[method].strip('$')}$$ "
+            "(fitted parameters: `output_parameters` in processing.json)."
         ),
         **_metric_schema_fields(fiber),
     )
@@ -924,13 +941,10 @@ def create_motion_noise_metric(fiber, method, stats_by_channel):
     Covers the non-Iso channels. Per-channel status as in the metric description.
     """
     channels = list(stats_by_channel)
-    value = {
-        "index": channels,
-        "coefficient": [stats_by_channel[ch][0] for ch in channels],
-        "noise_inflation": [stats_by_channel[ch][1] for ch in channels],
-    }
+    coefficient = [stats_by_channel[ch][0] for ch in channels]
+    noise_infl = [stats_by_channel[ch][1] for ch in channels]
     channel_statuses = []
-    for infl in value["noise_inflation"]:
+    for infl in noise_infl:
         if not np.isfinite(infl):
             channel_statuses.append(Status.PENDING)
         elif infl > NOISE_INFLATION_FAIL:
@@ -939,6 +953,12 @@ def create_motion_noise_metric(fiber, method, stats_by_channel):
             channel_statuses.append(Status.PASS)
         else:
             channel_statuses.append(Status.PENDING)
+
+    value = {
+        "index": channels,
+        "coefficient": _rounded(coefficient, 4),
+        "noise_inflation": _rounded(noise_infl, 4),
+    }
 
     return QCMetric(
         name=f"Motion correction of ROI {fiber} using method '{method}'",
@@ -957,7 +977,9 @@ def create_motion_noise_metric(fiber, method, stats_by_channel):
 
 
 
-def _process1channel(channel, df_fip, fiber_number, pp_name, b_percentile=0.7):
+def _process1channel(
+    channel, df_fip, fiber_number, pp_name, b_percentile=0.7, n_frame_to_cut=100
+):
     """Helper function to process a single channel (must be at module level for pickling)."""
     df_fip_iter = df_fip[
         (df_fip["fiber_number"] == fiber_number) & (df_fip["channel"] == channel)
@@ -970,6 +992,7 @@ def _process1channel(channel, df_fip, fiber_number, pp_name, b_percentile=0.7):
         NM_values,
         timestamps - np.nanmin(timestamps),
         method=pp_name,
+        n_frame_to_cut=n_frame_to_cut,
         b_percentile=b_percentile,
         trace_id=f"{channel}_{fiber_number}",
     )
@@ -995,6 +1018,16 @@ def _process1channel(channel, df_fip, fiber_number, pp_name, b_percentile=0.7):
     return df_fip_iter, df_pp_params_ses
 
 
+def _fiber_n_frame_to_cut(df_fip, fiber_number, channels, crop_start_s):
+    """Frames covering `crop_start_s` for one fiber: the same for all its channels, from the
+    timestamps of the first one."""
+    df = df_fip[(df_fip["fiber_number"] == fiber_number) & (df_fip["channel"] == channels[0])]
+    try:
+        return n_frames_to_cut(df["time_fip"].to_numpy(dtype=float), crop_start_s)
+    except ValueError as e:
+        raise ValueError(f"Fiber {fiber_number}: {e}") from e
+
+
 def _process1fiber(
     fiber_number,
     df_fip,
@@ -1004,6 +1037,7 @@ def _process1fiber(
     cutoff_freq_noise,
     serial,
     b_percentile=0.7,
+    crop_start_s=5.0,
 ):
     """Helper function to process a single fiber (must be at module level for pickling).
 
@@ -1044,15 +1078,18 @@ def _process1fiber(
         - weight : dict
             Dictionary mapping channels to IRLS weights for motion correction.
     """
+    n_cut = _fiber_n_frame_to_cut(df_fip, fiber_number, channels, crop_start_s)
     # dF/F - process each channel
     if serial:
         res = [
-            _process1channel(ch, df_fip, fiber_number, pp_name, b_percentile)
+            _process1channel(ch, df_fip, fiber_number, pp_name, b_percentile, n_cut)
             for ch in channels
         ]
     else:
         res = Parallel(n_jobs=len(channels), backend="threading")(
-            delayed(_process1channel)(ch, df_fip, fiber_number, pp_name, b_percentile)
+            delayed(_process1channel)(
+                ch, df_fip, fiber_number, pp_name, b_percentile, n_cut
+            )
             for ch in channels
         )
 
@@ -1071,7 +1108,7 @@ def _process1fiber(
         df_dff_iter,
         cutoff_freq_motion=cutoff_freq_motion,
         cutoff_freq_noise=cutoff_freq_noise,
-        n_frame_to_cut=N_FRAME_TO_CUT,
+        n_frame_to_cut=n_cut,
     )
     # Convert back to a table with columns channel and signal
     df_1fiber["motion_corrected"] = df_mc_iter.melt(
@@ -1159,6 +1196,7 @@ def process_nwb_file(
                     args.cutoff_freq_noise,
                     args.serial,
                     args.b_percentile,
+                    args.crop_start_s,
                 )
                 for fib in fiber_numbers
             ]
@@ -1173,15 +1211,18 @@ def process_nwb_file(
                     args.cutoff_freq_noise,
                     args.serial,
                     args.b_percentile,
+                    args.crop_start_s,
                 )
                 for fib in fiber_numbers
             )
 
         df_fip_pp = pd.concat([df_fip_pp] + [r[0] for r in res])
         df_pp_params = pd.concat([df_pp_params] + [r[1] for r in res])
-        coeffs[pp_name] = [r[2] for r in res]
-        intercepts[pp_name] = [r[3] for r in res]
-        weights[pp_name] = [r[4] for r in res]
+        # Key by fiber number, not list position: fibers need not be 0..N-1
+        # (e.g. an NWB with only fiber 1).
+        coeffs[pp_name] = {str(fib): r[2] for fib, r in zip(fiber_numbers, res)}
+        intercepts[pp_name] = {str(fib): r[3] for fib, r in zip(fiber_numbers, res)}
+        weights[pp_name] = {str(fib): r[4] for fib, r in zip(fiber_numbers, res)}
 
     methods = list(df_fip_pp.preprocess.unique())
 
@@ -1228,6 +1269,7 @@ def _plot_both(
     weights,
     cutoff_freq_motion,
     cutoff_freq_noise,
+    crop_start_s=5.0,
 ):
     """Helper function to plot both dff and motion correction (must be at
     module level for pickling)."""
@@ -1238,6 +1280,7 @@ def _plot_both(
         channels,
         method,
         output_dir / "dff-qc",
+        n_frame_to_cut=_fiber_n_frame_to_cut(df_fip_pp, fiber, channels, crop_start_s),
     )
     plot_motion_correction(
         df_fip_pp,
@@ -1253,50 +1296,60 @@ def _plot_both(
     )
 
 
-def _params_as_dict(fiber, method, df_pp_params):
-    """Helper function to convert parameters to dict (must be at module level for pickling)."""
-    n_params = {"poly": 5, "exp": 4, "tri-exp": 7, "bright": 9, "bright-v2": 9}
-    df = df_pp_params[
-        (df_pp_params["fiber_number"] == str(fiber))
-        & (df_pp_params["preprocess"] == method)
-    ][["channel"] + list(range(n_params[method]))]
-    param_names = {
-        "poly": [*"abcde"],
-        "exp": [*"abcd"],
-        "tri-exp": [*"abcdefg"],
-        "bright": [
-            "b_inf",
-            "b_slow",
-            "b_fast",
-            "b_rapid",
-            "b_bright",
-            "t_slow",
-            "t_fast",
-            "t_rapid",
-            "t_bright",
-        ],
-        "bright-v2": [
-            "b_inf",
-            "b1",
-            "tau1",
-            "b2",
-            "tau2",
-            "b3",
-            "tau3",
-            "b_bright",
-            "tau_bright",
-        ],
-    }
-    # "index" (not "channel") so the QC portal uses channel names as the
-    # DataFrame's row index instead of a redundant data column -- same
-    # convention the other per-channel metrics use.
-    df.columns = ["index"] + param_names[method]
-    return df.to_dict("list")
+#: Names of the fitted baseline parameters per method, in the order of `df_pp_params`' columns.
+FIT_PARAMETER_NAMES = {
+    "poly": [*"abcde"],
+    "exp": [*"abcd"],
+    "tri-exp": [*"abcdefg"],
+    "bright": [
+        "b_inf",
+        "b_slow",
+        "b_fast",
+        "b_rapid",
+        "b_bright",
+        "t_slow",
+        "t_fast",
+        "t_rapid",
+        "t_bright",
+    ],
+    "bright-v2": [
+        "b_inf",
+        "b1",
+        "tau1",
+        "b2",
+        "tau2",
+        "b3",
+        "tau3",
+        "b_bright",
+        "tau_bright",
+    ],
+}
+
+
+def fit_parameters(df_pp_params, coeffs, intercepts):
+    """Fitted parameters as `{method: {fiber: {channel: {name: value}}}}`.
+
+    The baseline (F0) parameters of every channel, plus `motion_coefficient`
+    and `motion_intercept` of the regression on Iso (`coeffs` and
+    `intercepts`, indexed as `[method][fiber][channel]`), so that all
+    channels have the same keys. Iso is the regressor: 1 and 0 by
+    construction. A channel too short to fit has NaN, written as null.
+    Recorded as `output_parameters` of the dF/F process in `processing.json`.
+    """
+    out = {}
+    for _, row in df_pp_params.iterrows():
+        method, names = row["preprocess"], FIT_PARAMETER_NAMES[row["preprocess"]]
+        fiber, channel = str(row["fiber_number"]), row["channel"]
+        params = {name: float(row[i]) for i, name in enumerate(names)}
+        if channel in coeffs[method][fiber]:
+            params["motion_coefficient"] = float(coeffs[method][fiber][channel])
+            params["motion_intercept"] = float(intercepts[method][fiber][channel])
+        out.setdefault(method, {}).setdefault(fiber, {})[channel] = params
+    return out
 
 
 def generate_qc_plots(
     df_fip_pp: pd.DataFrame,
-    df_pp_params: pd.DataFrame,
     coeffs: dict,
     intercepts: dict,
     weights: dict,
@@ -1310,8 +1363,6 @@ def generate_qc_plots(
     ----------
     df_fip_pp : pd.DataFrame
         Preprocessed fiber photometry dataframe.
-    df_pp_params : pd.DataFrame
-        Dataframe with fitting parameters.
     coeffs : dict
         Regression coefficients by method.
     intercepts : dict
@@ -1348,6 +1399,7 @@ def generate_qc_plots(
             weights,
             args.cutoff_freq_motion,
             args.cutoff_freq_noise,
+            args.crop_start_s,
         )
         for fiber, method in itertools.product(fibers, methods)
     ]
@@ -1363,15 +1415,6 @@ def generate_qc_plots(
     metrics = []
     for method in methods:
         for fiber in fibers:
-            metrics.append(
-                create_metric(
-                    fiber,
-                    method,
-                    f"dff-qc/ROI{fiber}_dff-{method}.png",
-                    _params_as_dict(fiber, method, df_pp_params),
-                )
-            )
-
             ratio_by_channel, level_by_channel, noise_by_channel = {}, {}, {}
             for ch in channels:
                 df = df_fip_pp[
@@ -1389,7 +1432,7 @@ def generate_qc_plots(
                 level_by_channel[ch] = baseline_levels(df.dFF.values, fs)
                 if ch != "Iso":
                     noise_by_channel[ch] = (
-                        coeffs[method][int(fiber)][ch],
+                        coeffs[method][str(fiber)][ch],
                         noise_inflation(
                             df.dFF.values,
                             df.motion_corrected.values,
@@ -1448,6 +1491,16 @@ def _cutoff_freq_noise_type(s: str) -> float:
         raise argparse.ArgumentTypeError(
             f"--cutoff_freq_noise must be > 0 Hz (>= {MOTION_CORRECT_FS / 2:g} "
             f"disables noise filtering), got {val:g}"
+        )
+    return val
+
+
+def _crop_start_s_type(s: str) -> float:
+    """argparse type for --crop_start_s: finite and not negative."""
+    val = float(s)
+    if not (np.isfinite(val) and val >= 0):
+        raise argparse.ArgumentTypeError(
+            f"--crop_start_s must be a finite number >= 0 s, got {val:g}"
         )
     return val
 
@@ -1522,6 +1575,17 @@ def main():
         ),
     )
     parser.add_argument(
+        "--crop_start_s",
+        type=_crop_start_s_type,
+        default=5.0,
+        help=(
+            "Seconds cropped from the start of each fiber before fitting, to leave out the "
+            "start-up transient or an off-level start. Their dF/F is NaN. Meant for seconds "
+            "to a few minutes: after a crop of tens of minutes the bright-v2 fit may add a fast "
+            "term that overshoots the first seconds after the crop."
+        ),
+    )
+    parser.add_argument(
         "--serial",
         action="store_true",
         help="Do not use multiple processes and threads to parallelize fibers and channels.",
@@ -1587,7 +1651,6 @@ def main():
             if not args.no_qc:
                 generate_qc_plots(
                     df_fip_pp,
-                    df_pp_params,
                     coeffs,
                     intercepts,
                     weights,
@@ -1599,6 +1662,7 @@ def main():
             process_name = (
                 ProcessName.DF_F_ESTIMATION
             )  # append DataProcess to processing.json
+            output_parameters = fit_parameters(df_pp_params, coeffs, intercepts)
 
         else:
             logging.info("NO Fiber but only Behavior data, preprocessing not needed")
@@ -1610,6 +1674,7 @@ def main():
                 "FIP data files are missing. This may be a behavior session."
             )
             process_name = None  # update processing.json w/o appending DataProcess
+            output_parameters = None
 
         write_output_metadata(
             metadata=vars(args),
@@ -1617,6 +1682,7 @@ def main():
             input_fp=source_path,
             output_fp=output_dir,
             start_date_time=start_time,
+            output_parameters=output_parameters,
         )
 
     logging.info("Capsule stage completed", extra={"event_type": "stage_complete"})

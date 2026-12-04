@@ -3,7 +3,7 @@ import os
 from . import utils
 from .run_capsule import *
 
-__version__ = "20.0"  # keep in sync with ENV VERSION in environment/Dockerfile
+__version__ = "23.0"  # keep in sync with ENV VERSION in environment/Dockerfile
 
 # The capsule's Dockerfile sets these; `write_output_metadata` records them in processing.json.
 os.environ.setdefault("VERSION", __version__)
@@ -15,7 +15,7 @@ __all__ = [
     # Version info
     "__version__",
     # From run_capsule.py (functions users might want to use programmatically)
-    "create_metric",
+    "fit_parameters",
     "plot_dff",
     "plot_motion_correction",
     "plot_raw_dff_mc",
