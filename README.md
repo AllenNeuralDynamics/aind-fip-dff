@@ -61,5 +61,6 @@ Within the `dff-qc` subdirectory is also the `quality_control.json` for the [ain
 - **Baseline level**: the mode of the 1 Hz low-passed ΔF/F at the start, middle and end of the session; negative if F<sub>0</sub> is too high.
 - **Motion correction**: noise inflation of the corrected over the uncorrected trace.
 - **Pre-GoCue drift**: the mean pre-event ΔF/F and its trend across trials.
+- **Data curation metrics**: SNR, envelope SNR, kurtosis and skewness of each channel's motion-corrected ΔF/F, from [aind-dynamic-foraging-basic-analysis](https://github.com/AllenNeuralDynamics/aind-dynamic-foraging-basic-analysis/tree/main/src/aind_dynamic_foraging_basic_analysis/metrics) (copied into `code/utils`). Informational: no limits, always passes.
 
 Each metric's description in `quality_control.json` gives its pass and fail limits (constants in `run_capsule.py`).
