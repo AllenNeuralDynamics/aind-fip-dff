@@ -8,7 +8,13 @@ from scipy.signal import butter, sosfiltfilt
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from utils.preprocess import filtfilt_finite  # noqa: E402
-from utils.qc_stats import baseline_levels, longest_finite_run, noise_inflation  # noqa: E402
+from utils.qc_stats import (  # noqa: E402
+    CURATION_METRICS,
+    baseline_levels,
+    curation_metrics,
+    longest_finite_run,
+    noise_inflation,
+)
 
 FS = 20
 
@@ -119,3 +125,22 @@ def test_baseline_levels_constant_window_has_no_spurious_offset():
     x[: 5 * 60 * FS] = 0.0  # a dropout: exactly constant first window
     lv = baseline_levels(x, FS)
     assert abs(lv["start"]) < 1e-3
+
+
+def test_curation_metrics_of_sparse_positive_transients():
+    m = curation_metrics(_trace(), FS)
+    assert set(m) == set(CURATION_METRICS)
+    assert all(np.isfinite(v) for v in m.values())
+    assert m["skewness"] > 0 and m["kurtosis"] > 0  # right tail from the transients
+
+
+def test_curation_metrics_drop_nonfinite_frames():
+    x = _trace()
+    ref = curation_metrics(x, FS)
+    y = np.concatenate([np.full(100, np.nan), x, [np.inf]])
+    assert curation_metrics(y, FS) == ref
+
+
+def test_curation_metrics_nan_when_not_computable():
+    for x, fs in ((np.full(1000, np.nan), FS), (np.ones(1), FS), (_trace(), np.nan)):
+        assert all(np.isnan(v) for v in curation_metrics(x, fs).values())
