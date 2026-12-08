@@ -50,7 +50,9 @@ from utils.preprocess import (
 )
 from utils.qc_stats import (
     BASELINE_WINDOW_S,
+    CURATION_METRICS,
     baseline_levels,
+    curation_metrics,
     longest_finite_run,
     noise_inflation,
 )
@@ -976,6 +978,32 @@ def create_motion_noise_metric(fiber, method, stats_by_channel):
     )
 
 
+def create_curation_metric(fiber, method, stats_by_channel):
+    """Create the data curation QC metric from `{channel: curation_metrics(...)}`.
+
+    Informational, for curating sessions in the QC portal: it has no limits and always passes,
+    so it never holds the ROI's status at Pending.
+    """
+    channels = list(stats_by_channel)
+    value = {"index": channels}
+    value.update(
+        {k: _rounded([stats_by_channel[ch][k] for ch in channels], 4) for k in CURATION_METRICS}
+    )
+    return QCMetric(
+        name=f"Data curation metrics of ROI {fiber} using method '{method}'",
+        reference=f"dff-qc/ROI{fiber}_dff-{method}_mc-iso-IRLS.png",
+        status_history=_auto_status_history(Status.PASS),
+        value=value,
+        description=(
+            "Per-channel metrics of the motion-corrected dF/F (non-finite frames dropped), "
+            "for data curation: `snr` (95th percentile peak height over the first-difference "
+            "noise), `snr_envelope` (tonic + phasic SNR of the envelope + rise-rate "
+            "estimator), excess `kurtosis` and `skewness`. NaN if not computable (e.g. too "
+            "few peaks). Informational: no limits, always passes."
+        ),
+        **_metric_schema_fields(fiber),
+    )
+
 
 def _process1channel(
     channel, df_fip, fiber_number, pp_name, b_percentile=0.7, n_frame_to_cut=100
@@ -1416,6 +1444,7 @@ def generate_qc_plots(
     for method in methods:
         for fiber in fibers:
             ratio_by_channel, level_by_channel, noise_by_channel = {}, {}, {}
+            curation_by_channel = {}
             for ch in channels:
                 df = df_fip_pp[
                     (df_fip_pp.channel == ch)
@@ -1440,9 +1469,12 @@ def generate_qc_plots(
                             args.cutoff_freq_noise,
                         ),
                     )
+                    # On the trace that is analyzed downstream; Iso's corrected trace is 0.
+                    curation_by_channel[ch] = curation_metrics(df.motion_corrected.values, fs)
             metrics.append(create_calibration_metric(fiber, method, ratio_by_channel))
             metrics.append(create_baseline_level_metric(fiber, method, level_by_channel))
             metrics.append(create_motion_noise_metric(fiber, method, noise_by_channel))
+            metrics.append(create_curation_metric(fiber, method, curation_by_channel))
 
     # Create QC object and save
     qc = QualityControl(
