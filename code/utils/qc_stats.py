@@ -1,8 +1,10 @@
-"""Statistics behind the baseline-level and motion-correction-noise QC metrics.
+"""Statistics behind the baseline-level, motion-correction-noise and data curation QC metrics.
 
 Only numpy/scipy and `aind_ophys_utils`, so they can be tested without the
 capsule's NWB stack.
 """
+
+import warnings
 
 import numpy as np
 from scipy.ndimage import gaussian_filter1d, median_filter
@@ -10,6 +12,8 @@ from scipy.signal import butter
 from aind_ophys_utils.signal_utils import noise_std
 
 from utils.preprocess import filtfilt_finite
+from utils.snr_envelope_rr import EnvelopeRRSNR
+from utils.snr_kurtosis import estimate_kurtosis, estimate_skewness, estimate_snr
 
 #: Length of the start/middle/end windows of `baseline_levels` [s], capped at
 #: a sixth of the recording (so recordings shorter than 6 windows use shorter ones).
@@ -112,3 +116,36 @@ def noise_inflation(dff: np.ndarray, motion_corrected: np.ndarray, fs: float, cu
     if not noise_ref > 0:
         return float("nan")
     return float(noise_std(motion_corrected[ok], method="mad")) / noise_ref
+
+
+#: Keys of `curation_metrics`, in the order of the QC table.
+CURATION_METRICS = ("snr", "snr_envelope", "kurtosis", "skewness")
+
+
+def curation_metrics(trace: np.ndarray, fs: float) -> dict:
+    """Data curation metrics of a dF/F trace, from aind-dynamic-foraging-basic-analysis.
+
+    - `snr`: 95th percentile of the peak heights over the noise from the first difference
+      (`estimate_snr`).
+    - `snr_envelope`: total SNR (tonic + phasic) of the envelope + rise-rate estimator
+      (`EnvelopeRRSNR`), without its bias correction.
+    - `kurtosis`: excess kurtosis (0 for a Gaussian).
+    - `skewness`: skewness.
+
+    Non-finite frames (e.g. the start-up crop) are dropped first rather than filled with the
+    median as the estimators would do, so they do not distort the distribution. A value is NaN
+    where its estimator cannot give one (too few frames or peaks, or `fs` not finite); the
+    estimators' warnings about it are suppressed.
+    """
+    x = np.asarray(trace, dtype=float)
+    x = x[np.isfinite(x)]
+    out = dict.fromkeys(CURATION_METRICS, float("nan"))
+    if x.size < 2 or not np.isfinite(fs):
+        return out
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        out["snr"] = float(estimate_snr(x, fps=fs)[0])
+        out["snr_envelope"] = float(EnvelopeRRSNR(fps=fs).estimate(x)[0])
+        out["kurtosis"] = estimate_kurtosis(x)
+        out["skewness"] = estimate_skewness(x)
+    return out
