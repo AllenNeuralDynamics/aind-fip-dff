@@ -144,3 +144,19 @@ def test_curation_metrics_drop_nonfinite_frames():
 def test_curation_metrics_nan_when_not_computable():
     for x, fs in ((np.full(1000, np.nan), FS), (np.ones(1), FS), (_trace(), np.nan)):
         assert all(np.isnan(v) for v in curation_metrics(x, fs).values())
+
+
+def test_curation_metrics_snr_not_joined_across_a_gap():
+    x, y = _trace(seed=1), _trace(minutes=20, seed=2)
+    m = curation_metrics(np.concatenate([x, [np.nan], y]), FS)
+    ref_run, ref_all = curation_metrics(x, FS), curation_metrics(np.concatenate([x, y]), FS)
+    for k in ("snr", "snr_envelope"):
+        np.testing.assert_equal(m[k], ref_run[k])
+    for k in ("kurtosis", "skewness"):
+        np.testing.assert_equal(m[k], ref_all[k])
+
+
+def test_curation_metrics_low_sampling_rate():
+    # 5 Hz: a peak spacing of 0.5 samples would make `find_peaks` raise; clamped to 1.
+    m = curation_metrics(_trace()[::4], FS / 4)
+    assert set(m) == set(CURATION_METRICS) and np.isfinite(m["kurtosis"])

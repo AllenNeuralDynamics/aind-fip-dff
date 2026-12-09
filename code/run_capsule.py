@@ -1350,8 +1350,9 @@ def create_curation_metric(fiber, method, stats_by_channel):
         status_history=_auto_status_history(Status.PASS),
         value=value,
         description=(
-            "Per-channel metrics of the motion-corrected dF/F (non-finite frames dropped), "
-            "for data curation: `snr` (95th percentile peak height over the first-difference "
+            "Per-channel metrics of the motion-corrected dF/F for data curation (the SNRs on "
+            "its longest finite run, the others on all finite frames): `snr` (95th "
+            "percentile peak height over the first-difference "
             "noise), `snr_envelope` (tonic + phasic SNR of the envelope + rise-rate "
             "estimator), excess `kurtosis` and `skewness`. NaN if not computable (e.g. too "
             "few peaks). Informational: no limits, always passes."
