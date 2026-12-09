@@ -160,3 +160,13 @@ def test_curation_metrics_low_sampling_rate():
     # 5 Hz: a peak spacing of 0.5 samples would make `find_peaks` raise; clamped to 1.
     m = curation_metrics(_trace()[::4], FS / 4)
     assert set(m) == set(CURATION_METRICS) and np.isfinite(m["kurtosis"])
+
+
+def test_curation_metrics_envelope_snr_at_low_sampling_rate():
+    # At 5 Hz the rise window would scale to 1 sample, whose slope is 0, rejecting every peak.
+    fs, rng = 5, np.random.default_rng(3)
+    x = 0.01 * rng.standard_normal(30 * 60 * fs)
+    shape = 0.3 * np.concatenate([np.linspace(1 / 3, 1, 3), np.exp(-np.arange(1, 30) / 8)])
+    for i in rng.choice(np.arange(100, len(x) - 100, 120), size=60, replace=False):
+        x[i : i + len(shape)] += shape  # rises over 3 frames, then decays
+    assert np.isfinite(curation_metrics(x, fs)["snr_envelope"])
