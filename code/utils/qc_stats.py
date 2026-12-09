@@ -151,7 +151,11 @@ def curation_metrics(trace: np.ndarray, fs: float) -> dict:
             # `estimate_snr` uses `fps` only for the minimum peak spacing, `fps * 0.1`
             # samples, which `find_peaks` rejects below 1: clamp it there.
             out["snr"] = float(estimate_snr(run, fps=max(fs, 10.0))[0])
-            out["snr_envelope"] = float(EnvelopeRRSNR(fps=fs).estimate(run)[0])
+            envelope = EnvelopeRRSNR(fps=fs)
+            # Its rise-rate gate takes the slope over the `rise_window` samples before a
+            # peak, which is 0 for a single sample (below ~6 Hz) and rejects every peak.
+            envelope.config["rise_window"] = max(2, envelope.config["rise_window"])
+            out["snr_envelope"] = float(envelope.estimate(run)[0])
         if finite.size >= 2:
             out["kurtosis"] = estimate_kurtosis(finite)
             out["skewness"] = estimate_skewness(finite)
