@@ -132,20 +132,27 @@ def curation_metrics(trace: np.ndarray, fs: float) -> dict:
     - `kurtosis`: excess kurtosis (0 for a Gaussian).
     - `skewness`: skewness.
 
-    Non-finite frames (e.g. the start-up crop) are dropped first rather than filled with the
-    median as the estimators would do, so they do not distort the distribution. A value is NaN
-    where its estimator cannot give one (too few frames or peaks, or `fs` not finite); the
-    estimators' warnings about it are suppressed.
+    Non-finite frames (e.g. the start-up crop) are not filled with the median as the
+    estimators would do. Kurtosis and skewness, which ignore the order of the frames, use all
+    finite frames. The two SNRs depend on consecutive frames (first difference, peak shapes),
+    so they use the longest finite run only (`longest_finite_run`), which joins no frames across
+    a gap. A value is NaN where its estimator cannot give one (too few frames or peaks, or `fs`
+    not finite); the estimators' warnings about it are suppressed.
     """
     x = np.asarray(trace, dtype=float)
-    x = x[np.isfinite(x)]
+    finite = x[np.isfinite(x)]
+    run = longest_finite_run(x)
     out = dict.fromkeys(CURATION_METRICS, float("nan"))
-    if x.size < 2 or not np.isfinite(fs):
+    if not np.isfinite(fs):
         return out
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
-        out["snr"] = float(estimate_snr(x, fps=fs)[0])
-        out["snr_envelope"] = float(EnvelopeRRSNR(fps=fs).estimate(x)[0])
-        out["kurtosis"] = estimate_kurtosis(x)
-        out["skewness"] = estimate_skewness(x)
+        if run.size >= 2:
+            # `estimate_snr` uses `fps` only for the minimum peak spacing, `fps * 0.1`
+            # samples, which `find_peaks` rejects below 1: clamp it there.
+            out["snr"] = float(estimate_snr(run, fps=max(fs, 10.0))[0])
+            out["snr_envelope"] = float(EnvelopeRRSNR(fps=fs).estimate(run)[0])
+        if finite.size >= 2:
+            out["kurtosis"] = estimate_kurtosis(finite)
+            out["skewness"] = estimate_skewness(finite)
     return out
