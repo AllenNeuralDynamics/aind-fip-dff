@@ -8,7 +8,13 @@ from scipy.signal import butter, sosfiltfilt
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from utils.preprocess import filtfilt_finite  # noqa: E402
-from utils.qc_stats import baseline_levels, longest_finite_run, noise_inflation  # noqa: E402
+from utils.qc_stats import (  # noqa: E402
+    CURATION_METRICS,
+    baseline_levels,
+    curation_metrics,
+    longest_finite_run,
+    noise_inflation,
+)
 
 FS = 20
 
@@ -119,3 +125,48 @@ def test_baseline_levels_constant_window_has_no_spurious_offset():
     x[: 5 * 60 * FS] = 0.0  # a dropout: exactly constant first window
     lv = baseline_levels(x, FS)
     assert abs(lv["start"]) < 1e-3
+
+
+def test_curation_metrics_of_sparse_positive_transients():
+    m = curation_metrics(_trace(), FS)
+    assert set(m) == set(CURATION_METRICS)
+    assert all(np.isfinite(v) for v in m.values())
+    assert m["skewness"] > 0 and m["kurtosis"] > 0  # right tail from the transients
+
+
+def test_curation_metrics_drop_nonfinite_frames():
+    x = _trace()
+    ref = curation_metrics(x, FS)
+    y = np.concatenate([np.full(100, np.nan), x, [np.inf]])
+    assert curation_metrics(y, FS) == ref
+
+
+def test_curation_metrics_nan_when_not_computable():
+    for x, fs in ((np.full(1000, np.nan), FS), (np.ones(1), FS), (_trace(), np.nan)):
+        assert all(np.isnan(v) for v in curation_metrics(x, fs).values())
+
+
+def test_curation_metrics_snr_not_joined_across_a_gap():
+    x, y = _trace(seed=1), _trace(minutes=20, seed=2)
+    m = curation_metrics(np.concatenate([x, [np.nan], y]), FS)
+    ref_run, ref_all = curation_metrics(x, FS), curation_metrics(np.concatenate([x, y]), FS)
+    for k in ("snr", "snr_envelope"):
+        np.testing.assert_equal(m[k], ref_run[k])
+    for k in ("kurtosis", "skewness"):
+        np.testing.assert_equal(m[k], ref_all[k])
+
+
+def test_curation_metrics_low_sampling_rate():
+    # 5 Hz: a peak spacing of 0.5 samples would make `find_peaks` raise; clamped to 1.
+    m = curation_metrics(_trace()[::4], FS / 4)
+    assert set(m) == set(CURATION_METRICS) and np.isfinite(m["kurtosis"])
+
+
+def test_curation_metrics_envelope_snr_at_low_sampling_rate():
+    # At 5 Hz the rise window would scale to 1 sample, whose slope is 0, rejecting every peak.
+    fs, rng = 5, np.random.default_rng(3)
+    x = 0.01 * rng.standard_normal(30 * 60 * fs)
+    shape = 0.3 * np.concatenate([np.linspace(1 / 3, 1, 3), np.exp(-np.arange(1, 30) / 8)])
+    for i in rng.choice(np.arange(100, len(x) - 100, 120), size=60, replace=False):
+        x[i : i + len(shape)] += shape  # rises over 3 frames, then decays
+    assert np.isfinite(curation_metrics(x, fs)["snr_envelope"])
