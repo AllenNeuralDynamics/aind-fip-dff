@@ -38,7 +38,7 @@ from run_capsule import (
 """
 This script reprocesses fiber photometry data from multiple datasets in parallel.
 The subfolder for each dataset includes the NWB file as well as metadata JSONs.
-For each dataset, the script processes each channel (typically 3) of each ROI
+For each dataset, the script processes each channel (typically 3) of each fiber
 (typically 4) by generating baseline-corrected (ΔF/F) and motion-corrected traces,
 which are then overwritten in the NWB file. It also updates the processing.json
 and quality_control.json files for each dataset.

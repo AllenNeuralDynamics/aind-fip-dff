@@ -40,14 +40,14 @@ In the Code Ocean App Panel the parameters are passed to `code/run` as named fla
 ## Output
 
 The primary output is the updated NWB file, `fiber.nwb.zarr` in the output directory, which includes the newly processed data:
-- **Baseline-corrected traces (ΔF/F)**: Stored as `[Channel]_[ROI]_dff-[method]` (e.g., `G_1_dff-poly`). 
-- **Fully preprocessed traces (ΔF/F with motion correction)**: Stored as `[Channel]_[ROI]_dff-[method]_mc-[method]` (e.g., `G_1_dff-poly_mc-iso-IRLS`). 
+- **Baseline-corrected traces (ΔF/F)**: Stored as `[Channel]_[Fiber]_dff-[method]` (e.g., `G_1_dff-poly`). 
+- **Fully preprocessed traces (ΔF/F with motion correction)**: Stored as `[Channel]_[Fiber]_dff-[method]_mc-[method]` (e.g., `G_1_dff-poly_mc-iso-IRLS`). 
 
 Besides the NWB file, the output directory contains `processing.json` and `dff_timing.csv`. The `output_parameters` of the ΔF/F process in `processing.json` hold the fitted F<sub>0</sub> parameters and the motion regression's `motion_coefficient` and `motion_intercept` (full precision; 1 and 0 for the isosbestic channel, the regressor, and `null` for a channel too short to fit), as `{method: {fiber: {channel: {name: value}}}}`. The capsule does not write a `data_description.json`.
 
 For quality control (QC), the `dff-qc` subdirectory contains visualizations of the processing steps for each fiber and ΔF/F method.   
-- The ΔF/F figures (e.g., `ROI0_dff-bright-v2.png`) display raw traces with fitted baseline (F<sub>0</sub>) and ΔF/F traces of all channels. The grey band marks the cropped start (`--crop_start_s`), which is not used for the fits.   
-- The motion-correction figures (e.g., `ROI0_dff-bright-v2_mc-iso-IRLS.png`) display, for each non-isosbestic channel:
+- The ΔF/F figures (e.g., `Fiber0_dff-bright-v2.png`) display raw traces with fitted baseline (F<sub>0</sub>) and ΔF/F traces of all channels. The grey band marks the cropped start (`--crop_start_s`), which is not used for the fits.   
+- The motion-correction figures (e.g., `Fiber0_dff-bright-v2_mc-iso-IRLS.png`) display, for each non-isosbestic channel:
   * On the left:
     - The ΔF/F trace of the regressed and low-pass filtered isosbestic ΔF/F traces (the estimated motion component)
     - Low-pass filtered ΔF/F traces of the color and isosbestic channels
@@ -55,7 +55,7 @@ For quality control (QC), the `dff-qc` subdirectory contains visualizations of t
   * In the middle: The corresponding power spectral densities with motion and (if applicable) noise cutoff frequencies indicated as dashed vertical lines
   * On the right: A scatter plot of color vs isosbestic ΔF/F values for both the original and low-pass filtered (`cutoff_freq_motion`) data with the fitted regression line
 
-Within the `dff-qc` subdirectory is also the `quality_control.json` for the [aind-qc-portal](https://github.com/AllenNeuralDynamics/aind-qc-portal), with one status per ROI and method (worst channel wins). The metrics are:
+Within the `dff-qc` subdirectory is also the `quality_control.json` for the [aind-qc-portal](https://github.com/AllenNeuralDynamics/aind-qc-portal), with one status per fiber and method (worst channel wins). The metrics are:
 - **Calibration ratio**: the fit's median negative residual over what Gaussian noise would give; about 1 for a well-placed baseline.
 - **Baseline level**: the mode of the 1 Hz low-passed ΔF/F at the start, middle and end of the session; negative if F<sub>0</sub> is too high.
 - **Motion correction**: noise inflation of the corrected over the uncorrected trace.

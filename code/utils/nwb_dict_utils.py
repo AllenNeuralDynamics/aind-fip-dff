@@ -121,7 +121,7 @@ def nwb_to_dataframe(nwbfile: pynwb.NWBFile) -> pd.DataFrame:
         DataFrame with columns:
         - time_fip: timestamps
         - channel: channel name (R, G, Iso)
-        - fiber_number: fiber/ROI identifier
+        - fiber_number: fiber identifier
         - signal: raw signal values
     """
     # Define the list of required substrings
