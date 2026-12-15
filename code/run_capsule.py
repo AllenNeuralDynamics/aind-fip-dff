@@ -60,7 +60,7 @@ MOTION_CORRECT_FS = inspect.signature(motion_correct).parameters["fs"].default
 
 """
 This capsule takes in an NWB file containing raw fiber photometry data
-then process each channel (usually 3) of each ROI (usually 4) by
+then process each channel (usually 3) of each fiber (usually 4) by
 generating baseline-corrected (ΔF/F) and motion-corrected traces,
 which are then appended back to the NWB file.
 """
@@ -211,11 +211,11 @@ def plot_raw_dff_mc(
         ax[i].set_ylabel(("F [a.u.]", r"$\Delta$F/F [%]", r"$\Delta$F/F [%]")[i])
     tmin, tmax = np.nanmin(t), np.nanmax(t)
     ax[i].set_xlim(tmin - (tmax - tmin) / 100, tmax + (tmax - tmin) / 100)
-    plt.suptitle(f"Method: {method},  ROI: {fiber}", y=1)
+    plt.suptitle(f"Method: {method},  Fiber: {fiber}", y=1)
     plt.xlabel("Time [" + trace.unit + "]")
     plt.tight_layout(pad=0.2)
     fig_path.mkdir(parents=True, exist_ok=True)
-    fig_file = fig_path / f"ROI{fiber}_{method}.png"
+    fig_file = fig_path / f"Fiber{fiber}_{method}.png"
     plt.savefig(fig_file, dpi=200)
     plt.close()
     return fig_file
@@ -242,14 +242,14 @@ def plot_dff(
     df_fip_pp : pd.DataFrame
         Preprocessed fiber photometry dataframe containing columns:
         - 'channel': Channel names (e.g., 'G', 'R', 'Iso')
-        - 'fiber_number': Fiber/ROI identifier
+        - 'fiber_number': Fiber identifier
         - 'preprocess': Preprocessing method name
         - 'time_fip': Timestamps in seconds
         - 'signal': Raw fluorescence signal
         - 'F0': Fitted baseline signal
         - 'dFF': Baseline-corrected dF/F signal
     fiber : str
-        Fiber/ROI identifier to plot (should match 'fiber_number' in dataframe).
+        Fiber identifier to plot (should match 'fiber_number' in dataframe).
     channels : list[str]
         List of channel names to include in the plot (e.g., ['G', 'R', 'Iso']).
         Channels will be plotted in sorted order.
@@ -291,7 +291,7 @@ def plot_dff(
     - Red ('R'): #D55E00
     - Baseline F0: #F0E442 (yellow)
 
-    The saved filename follows the pattern: 'ROI{fiber}_dff-{method}.png'
+    The saved filename follows the pattern: 'Fiber{fiber}_dff-{method}.png'
 
     Examples
     --------
@@ -479,7 +479,7 @@ def plot_dff(
     # Layout adjustments
     if show_insets:
         plt.suptitle(
-            f"$\\bf{{\Delta F/F_0}}$  Method: {method},  ROI: {fiber}", y=0.995
+            f"$\\bf{{\Delta F/F_0}}$  Method: {method},  Fiber: {fiber}", y=0.995
         )
         layout_params = {1: (0.935, 0.13), 2: (0.96, 0.07), 3: (0.97, 0.05)}
         top, bottom = layout_params.get(
@@ -488,12 +488,12 @@ def plot_dff(
         plt.subplots_adjust(hspace=0.3, top=top, bottom=bottom, left=0.06, right=0.995)
     else:
         plt.suptitle(
-            f"$\\bf{{\Delta F/F_0}}$  Method: {method},  ROI: {fiber}", y=0.985
+            f"$\\bf{{\Delta F/F_0}}$  Method: {method},  Fiber: {fiber}", y=0.985
         )
         plt.tight_layout(pad=0.2, h_pad=0)
 
     fig_path.mkdir(parents=True, exist_ok=True)
-    fig_file = fig_path / f"ROI{fiber}_dff-{method}.png"
+    fig_file = fig_path / f"Fiber{fiber}_dff-{method}.png"
     plt.savefig(fig_file, dpi=200, bbox_inches="tight", pad_inches=0.02)
     plt.close()
 
@@ -708,7 +708,7 @@ def plot_motion_correction(
     center_axes[rows // 2].set_ylabel("PSD", y=(1.1, 0.5)[rows % 2])
     right_axes[-1].set_xlabel("Iso", color=colors["Iso"])
     plt.suptitle(
-        f"$\\bf{{Motion\;correction}}$   Methods: {method} & iso-IRLS,  ROI: {fiber}",
+        f"$\\bf{{Motion\;correction}}$   Methods: {method} & iso-IRLS,  Fiber: {fiber}",
         y=0.99,
     )
     plt.tight_layout(pad=0.2, h_pad=0, w_pad=0)
@@ -717,7 +717,7 @@ def plot_motion_correction(
         ax.set_position([pos.x0 - 0.02, pos.y0, pos.width + 0.015, pos.height])
 
     fig_path.mkdir(parents=True, exist_ok=True)
-    fig_file = fig_path / f"ROI{fiber}_dff-{method}_mc-iso-IRLS.png"
+    fig_file = fig_path / f"Fiber{fiber}_dff-{method}_mc-iso-IRLS.png"
     plt.savefig(fig_file, dpi=200, bbox_inches="tight", pad_inches=0.02)
     plt.close()
 
@@ -770,11 +770,11 @@ BASELINE_FORMULAS = {
 
 def _metric_schema_fields(fiber):
     """Schema 2.0 fields shared by every QCMetric: modality, stage, and the
-    "Fiber ROI" tag that `QualityControl.default_grouping` groups by."""
+    "Fiber N" tag that `QualityControl.default_grouping` groups by."""
     return dict(
         modality=Modality.FIB,
         stage=Stage.PROCESSING,
-        tags={"type": "FIP DFF Processing", "group": f"Fiber ROI {fiber}"},
+        tags={"type": "FIP DFF Processing", "group": f"Fiber {fiber}"},
     )
 
 
@@ -843,8 +843,8 @@ def create_calibration_metric(fiber, method, ratio_by_channel):
     status = _worst_status(channel_statuses)
 
     return QCMetric(
-        name=f"Calibration ratio of ROI {fiber} using method '{method}'",
-        reference=f"dff-qc/ROI{fiber}_dff-{method}.png",
+        name=f"Calibration ratio of Fiber {fiber} using method '{method}'",
+        reference=f"dff-qc/Fiber{fiber}_dff-{method}.png",
         status_history=_auto_status_history(status),
         value={
             "index": list(ratio_by_channel),
@@ -909,8 +909,8 @@ def create_baseline_level_metric(fiber, method, stats_by_channel):
     value["frac_baseline"] = _rounded(frac_baseline, 3)
 
     return QCMetric(
-        name=f"Baseline level at start, middle and end of ROI {fiber} using method '{method}'",
-        reference=f"dff-qc/ROI{fiber}_dff-{method}.png",
+        name=f"Baseline level at start, middle and end of Fiber {fiber} using method '{method}'",
+        reference=f"dff-qc/Fiber{fiber}_dff-{method}.png",
         status_history=_auto_status_history(_worst_status(channel_statuses)),
         value=value,
         description=(
@@ -961,8 +961,8 @@ def create_motion_noise_metric(fiber, method, stats_by_channel):
     }
 
     return QCMetric(
-        name=f"Motion correction of ROI {fiber} using method '{method}'",
-        reference=f"dff-qc/ROI{fiber}_dff-{method}_mc-iso-IRLS.png",
+        name=f"Motion correction of Fiber {fiber} using method '{method}'",
+        reference=f"dff-qc/Fiber{fiber}_dff-{method}_mc-iso-IRLS.png",
         status_history=_auto_status_history(_worst_status(channel_statuses)),
         value=value,
         description=(
@@ -1044,7 +1044,7 @@ def _process1fiber(
     Parameters
     ----------
     fiber_number : str
-        Fiber/ROI number.
+        Fiber number.
     df_fip : pd.DataFrame
         Raw fiber photometry dataframe.
     channels : np.ndarray
